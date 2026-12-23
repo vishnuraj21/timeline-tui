@@ -1,0 +1,88 @@
+# Push a version tag such as v0.1.0 to publish a release. Running this by hand from
+# the Actions tab tests and builds everything without publishing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      # Rust's own linker can build for either Linux processor.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      # Runs without the Visual C++ runtime installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - run: cargo +stable build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          mkdir dist
+          cp README.md LICENSE "target/$TARGET/release/timeline-tui"* dist/
+          rm -f dist/*.d dist/*.pdb
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "../timeline-tui-$TARGET.zip" .
+          else
+            tar -czf "../timeline-tui-$TARGET.tar.gz" *
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: timeline-tui-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum timeline-tui-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes *

@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Plan and track weekly tasks in the terminal"
+license = "MIT"
+repository = "https://github.com/vishnuraj21/timeline-tui"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
