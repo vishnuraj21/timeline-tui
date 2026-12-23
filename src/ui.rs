@@ -1,0 +1,755 @@
+//! Drawing.
+
+use chrono::{Datelike, Local, NaiveDate};
+use ratatui::{
+    Frame,
+    buffer::Buffer,
+    layout::{Alignment, Constraint, Layout, Position, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Clear, Paragraph},
+};
+use unicode_width::UnicodeWidthStr;
+
+use crate::{
+    app::{App, Column, Mode, PADDING, Prompt, PromptKind, TextWidths},
+    editor::{Editor, wrap},
+    form::{Field, Form},
+    model::{Row, Status, Task, format_day},
+    theme::*,
+};
+
+const MENU_WIDTH: u16 = 28;
+/// Marks at the right of a date, in the color of what they stand for.
+const DAY_MARK: &str = "●";
+const DEADLINE_MARK: &str = "⚑";
+const MIN_WIDTH: u16 = 70;
+const MIN_HEIGHT: u16 = 22;
+
+fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    frame.buffer_mut().set_style(area, Style::new().fg(*TEXT).bg(*BACKGROUND));
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        let text = format!("Make the window at least {MIN_WIDTH} by {MIN_HEIGHT}.");
+        frame.render_widget(Paragraph::new(text), area);
+        return;
+    }
+
+    let [body, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+    app.menu_visible = app.menu_open.unwrap_or(area.width >= 110);
+    let menu_width = if app.menu_visible { MENU_WIDTH } else { 0 };
+    let [menu, main] =
+        Layout::horizontal([Constraint::Length(menu_width), Constraint::Fill(1)]).areas(body);
+    if app.menu_visible {
+        draw_menu(frame, app, menu);
+    }
+    if app.current().is_some() {
+        let [header, table] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(main);
+        draw_header(frame, app, header);
+        draw_table(frame, app, table);
+    } else {
+        let [_, middle, _] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(3), Constraint::Fill(1)])
+                .areas(main);
+        let lines = vec![
+            Line::styled("No timelines yet", Modifier::BOLD),
+            Line::default(),
+            Line::styled("Press n to create one, or i to import a CSV.", fg(*MUTED)),
+        ];
+        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
+    }
+    draw_footer(frame, app, footer);
+
+    match &app.mode {
+        Mode::Form(form) => draw_form(frame, form),
+        Mode::Prompt(prompt) => draw_prompt(frame, prompt),
+        Mode::ConfirmDelete => draw_confirm(frame, app),
+        Mode::Help => draw_help(frame),
+        Mode::Navigate | Mode::Edit(_) => {}
+    }
+}
+
+fn draw_menu(frame: &mut Frame, app: &App, area: Rect) {
+    let buf = frame.buffer_mut();
+    buf.set_style(area, Style::new().bg(*PANEL));
+    buf.set_string(area.x + 2, area.y, "Timelines", Modifier::BOLD);
+
+    let list = Rect { y: area.y + 2, height: area.height - 2, ..area };
+    let visible = usize::from(list.height / 3).max(1);
+    let first = app.selected.saturating_sub(visible - 1);
+    for (slot, (index, timeline)) in
+        app.timelines.iter().enumerate().skip(first).take(visible).enumerate()
+    {
+        let y = list.y + slot as u16 * 3;
+        let selected = index == app.selected;
+        if selected {
+            buf.set_style(Rect { y, height: 2, ..list }, Style::new().bg(*TODAY));
+            for line in 0..2 {
+                buf.set_string(list.x, y + line, "▌", fg(*ACCENT));
+            }
+        }
+        let width = usize::from(area.width - 3);
+        let name = truncate(&timeline.details.name, width);
+        let style = if selected { Style::new().bold() } else { Style::new() };
+        buf.set_string(list.x + 2, y, name, style);
+        let due = format!("Due {}", format_day(timeline.details.deadline));
+        buf.set_string(list.x + 2, y + 1, due, fg(*MUTED));
+    }
+}
+
+fn plural(count: i64, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// One line: the name, then the legend and the working days left on the right.
+fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(timeline) = app.current() else { return };
+    let details = &timeline.details;
+    let days = (details.deadline - app.today).num_days();
+    let counter = match days {
+        0 => Span::styled("Due today", fg(*ERROR).bold()),
+        ..0 => Span::styled(format!("{} late", plural(-days, "day")), fg(*ERROR).bold()),
+        _ => {
+            let working = details.working_days_left(app.today) as i64;
+            Span::styled(plural(working, "day"), Modifier::BOLD)
+        }
+    };
+
+    let entry = |mark: &'static str, color: Color, label: String| {
+        [Span::styled(mark, fg(color)), Span::styled(format!(" {label}   "), fg(*MUTED))]
+    };
+    let mut legend = vec![
+        entry("▌", *ACCENT, "Today".into()),
+        entry(DAY_MARK, *VACATION, "Vacation".into()),
+        entry(DAY_MARK, *ON_CALL, "On call".into()),
+        entry(DEADLINE_MARK, *DEADLINE, "Deadline".into()),
+    ];
+    if details.buffer_days() > 0 {
+        legend.push(entry("╱╱", *MUTED, plural(details.buffer_days(), "buffer day")));
+    }
+
+    let inner = Rect { x: area.x + 1, width: area.width - 2, ..area };
+    // In a narrow window the legend gives way to the name, last entry first.
+    let name_width = details.name.width().min(20) + 2;
+    let room = usize::from(inner.width).saturating_sub(name_width + counter.width());
+    let entry_width = |entry: &[Span; 2]| entry[0].width() + entry[1].width();
+    while legend.iter().map(entry_width).sum::<usize>() > room {
+        legend.pop();
+    }
+
+    let mut right: Vec<Span> = legend.into_iter().flatten().collect();
+    right.push(counter);
+    let right = Line::from(right);
+    let [left, right_area] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(right.width() as u16)])
+            .areas(inner);
+    let name = truncate(&details.name, usize::from(left.width).saturating_sub(2));
+    frame.render_widget(Line::styled(name, Modifier::BOLD), left);
+    frame.render_widget(right, right_area);
+}
+
+/// A column's left edge and width.
+#[derive(Clone, Copy)]
+struct Span1D {
+    x: u16,
+    width: u16,
+}
+
+impl Span1D {
+    fn text_width(self) -> usize {
+        usize::from(self.width.saturating_sub(2)).max(1)
+    }
+}
+
+/// Draws into the scrolled body of the table, clipping lines outside it.
+struct Canvas<'a> {
+    buf: &'a mut Buffer,
+    area: Rect,
+    scroll: usize,
+}
+
+impl Canvas<'_> {
+    fn y(&self, line: usize) -> Option<u16> {
+        let offset = line.checked_sub(self.scroll)?;
+        (offset < usize::from(self.area.height)).then(|| self.area.y + offset as u16)
+    }
+
+    fn fill(&mut self, x: u16, width: u16, lines: std::ops::Range<usize>, style: Style) {
+        for line in lines {
+            let Some(y) = self.y(line) else { continue };
+            self.buf.set_style(Rect { x, y, width, height: 1 }, style);
+        }
+    }
+
+    /// The middle line of a cell's visible part, so what is there stays in view.
+    fn middle(&self, lines: &std::ops::Range<usize>) -> Option<usize> {
+        let bottom = self.scroll + usize::from(self.area.height);
+        let visible = lines.start.max(self.scroll)..lines.end.min(bottom);
+        (!visible.is_empty()).then(|| visible.start + (visible.len() - 1) / 2)
+    }
+
+    fn text(&mut self, x: u16, line: usize, text: &str, width: usize, style: Style) {
+        if let Some(y) = self.y(line) {
+            self.buf.set_stringn(x, y, text, width, style);
+        }
+    }
+}
+
+fn status_line(task: &Task) -> (String, Style) {
+    let (icon, style) = match task.status {
+        Status::ToDo => ("○", fg(*MUTED)),
+        Status::InProgress => ("◐", fg(*ACCENT)),
+        Status::Blocked => ("■", fg(*BLOCKED).bold()),
+        Status::Done => ("✓", fg(*MUTED)),
+    };
+    let mut text = format!("{icon} {}", task.status.label());
+    if let Some(at) = task.done_at {
+        text += &at.with_timezone(&Local).format(" %-d %b, %H:%M").to_string();
+    }
+    (text, style)
+}
+
+fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    // Columns, separated by one-cell lines.
+    let (ww_width, date_width) = (4, 19);
+    let rest = area.width - ww_width - date_width - 4;
+    let (task_width, log_width) = (rest * 38 / 100, rest * 35 / 100);
+    let mut x = area.x;
+    let [ww, date_column, task_column, log, distraction] =
+        [ww_width, date_width, task_width, log_width, rest - task_width - log_width].map(|width| {
+            let column = Span1D { x, width };
+            x += width + 1;
+            column
+        });
+    app.widths = TextWidths {
+        task: task_column.text_width(),
+        learn_log: log.text_width(),
+        distraction: distraction.text_width(),
+    };
+
+    // Heading
+    let buf = frame.buffer_mut();
+    buf.set_style(Rect { height: 1, ..area }, Style::new().bg(*PANEL));
+    for (column, title) in [
+        (ww, "WW"),
+        (date_column, "Date"),
+        (task_column, "Task"),
+        (log, "Log"),
+        (distraction, "Ad-hoc"),
+    ] {
+        let width = usize::from(column.width);
+        buf.set_stringn(column.x, area.y, format!("{title:^width$}"), width, Modifier::BOLD);
+    }
+    let body = Rect { y: area.y + 1, height: area.height - 1, ..area };
+
+    // Line on which each row's text starts, after a line of padding. The last entry is
+    // where another row would start.
+    let mut tops = vec![PADDING];
+    for height in app.row_heights() {
+        tops.push(tops[tops.len() - 1] + height);
+    }
+    let cell_start = |row: usize| match app.column {
+        Column::Task => app.rows[row].block_start,
+        _ => row,
+    };
+    let cell_end =
+        if app.column == Column::Task { block_end(&app.rows, app.row) } else { app.row + 1 };
+    let cell = tops[cell_start(app.row)]..tops[cell_end] - PADDING;
+
+    app.scroll = scroll_for(app, &tops, cell.clone(), usize::from(body.height));
+    let mut canvas = Canvas { buf: frame.buffer_mut(), area: body, scroll: app.scroll };
+    let Some(timeline) = app.current() else { return };
+    let details = &timeline.details;
+
+    for (index, row) in app.rows.iter().enumerate() {
+        let lines = tops[index]..tops[index + 1] - PADDING;
+        let is_today = row.date == app.today;
+        let is_deadline = row.date == details.deadline;
+        let text_style = if row.date < app.today { fg(*MUTED) } else { fg(*TEXT) };
+
+        // Day cells. Weekends own their week and task cells too.
+        let background = if is_today {
+            *TODAY
+        } else if is_deadline {
+            *DEADLINE_ROW
+        } else if row.is_weekend() {
+            *WEEKEND
+        } else {
+            *BACKGROUND
+        };
+        let first = if row.is_weekend() { ww.x } else { date_column.x };
+        canvas.fill(first, date_column.x - first, lines.clone(), Style::new().bg(background));
+        canvas.fill(date_column.x, date_column.width, lines.clone(), Style::new().bg(background));
+        if row.is_weekend() {
+            canvas.fill(
+                task_column.x,
+                task_column.width + 1,
+                lines.clone(),
+                Style::new().bg(background),
+            );
+        }
+        let right = area.right() - log.x;
+        canvas.fill(log.x, right, lines.clone(), Style::new().bg(background));
+
+        draw_date(&mut canvas, app, row.date, date_column, lines.clone(), text_style);
+
+        for (column, span) in [(Column::LearnLog, log), (Column::Distraction, distraction)] {
+            let text = app.cell_text(index, column);
+            if text.is_empty() && details.is_buffer(row.date) {
+                for line in lines.clone() {
+                    let stripes = "╱".repeat(usize::from(span.width));
+                    canvas.text(span.x, line, &stripes, stripes.len(), fg(*LINE));
+                }
+            }
+            for (offset, line) in wrap(text, span.text_width()).iter().enumerate() {
+                canvas.text(span.x + 1, lines.start + offset, line, span.text_width(), text_style);
+            }
+        }
+
+        // Merged cells, drawn once per block.
+        if row.block_start != index {
+            continue;
+        }
+        let end = block_end(&app.rows, index);
+        let lines = tops[index]..tops[end] - PADDING;
+        let is_past = app.rows[end - 1].date < app.today;
+        let is_current = app.is_current_block(row);
+        if !row.is_weekend() {
+            let background = if is_current { *THIS_WEEK } else { *BACKGROUND };
+            canvas.fill(ww.x, ww.width, lines.clone(), Style::new().bg(background));
+            canvas.fill(
+                task_column.x,
+                task_column.width,
+                lines.clone(),
+                Style::new().bg(background),
+            );
+            if let Some(middle) = canvas.middle(&lines) {
+                let style = if is_current { fg(*TEXT).bold() } else { fg(*MUTED) };
+                let width = usize::from(ww.width);
+                let label = format!("{:^width$}", row.date.iso_week().week());
+                canvas.text(ww.x, middle, &label, width, style);
+            }
+        }
+        let task = app.task(index);
+        let mut style = if is_past { fg(*MUTED) } else { fg(*TEXT) };
+        if task.is_some_and(|task| task.status == Status::Done) {
+            style = fg(*MUTED).add_modifier(Modifier::CROSSED_OUT);
+        }
+        let text = wrap(app.cell_text(index, Column::Task), task_column.text_width());
+        for (offset, line) in text.iter().enumerate() {
+            canvas.text(
+                task_column.x + 1,
+                lines.start + offset,
+                line,
+                task_column.text_width(),
+                style,
+            );
+        }
+        if let Some(task) = task {
+            let (label, style) = status_line(task);
+            let line = lines.start + text.len();
+            canvas.text(task_column.x + 1, line, &label, task_column.text_width(), style);
+        }
+    }
+
+    // Column lines, over the backgrounds
+    for column in [ww, date_column, task_column, log] {
+        for y in area.y..body.y + (tops[tops.len() - 1] - app.scroll).min(body.height.into()) as u16
+        {
+            canvas.buf.set_string(column.x + column.width, y, "│", fg(*LINE));
+        }
+    }
+
+    // The selected cell
+    let span = match app.column {
+        Column::Task => task_column,
+        Column::LearnLog => log,
+        Column::Distraction => distraction,
+    };
+    match &app.mode {
+        Mode::Edit(editor) => {
+            canvas.fill(span.x, span.width, cell.clone(), Style::new().bg(*EDITING));
+            let (line, column) = editor.position(span.text_width());
+            if let Some(y) = canvas.y(cell.start + line) {
+                frame.set_cursor_position((span.x + 1 + column as u16, y));
+            }
+        }
+        _ => canvas.fill(span.x, span.width, cell, fg(*TEXT).bg(*CURSOR)),
+    }
+    draw_padding(frame.buffer_mut(), app, body, &tops, [ww, task_column]);
+}
+
+/// Draws the lines between days. The upper half of each takes the color of the cell
+/// above and the lower half that of the cell below, so every cell has half a line of
+/// padding on both sides and its text sits in the middle.
+fn draw_padding(buf: &mut Buffer, app: &App, area: Rect, tops: &[usize], merged: [Span1D; 2]) {
+    for (index, top) in tops.iter().enumerate() {
+        let Some(offset) = (top - PADDING).checked_sub(app.scroll) else { continue };
+        if offset >= usize::from(area.height) {
+            break;
+        }
+        let y = area.y + offset as u16;
+        let above = index.checked_sub(1).map(|index| &app.rows[index]);
+        let below = app.rows.get(index);
+        let is_inside_block =
+            above.zip(below).is_some_and(|(above, below)| above.block_start == below.block_start);
+
+        for x in area.x..area.right() {
+            let is_merged = merged.iter().any(|span| (span.x..span.x + span.width).contains(&x));
+            if is_inside_block && is_merged {
+                continue;
+            }
+            // Past the first and last day is plain background. A cell scrolled out of
+            // view counts as the same color as its neighbor.
+            let color = |row: Option<&Row>, y: u16| match row {
+                None => Some(*BACKGROUND),
+                Some(_) if (area.y..area.bottom()).contains(&y) => Some(buf[(x, y)].bg),
+                Some(_) => None,
+            };
+            let (upper, lower) = (color(above, y - 1), color(below, y + 1));
+            let upper_color = upper.or(lower).unwrap_or(*BACKGROUND);
+            let lower_color = lower.unwrap_or(upper_color);
+            let cell = &mut buf[(x, y)];
+            if upper_color != lower_color {
+                cell.set_symbol("▀").set_fg(upper_color).set_bg(lower_color);
+            } else {
+                cell.set_bg(lower_color);
+                if cell.symbol() == " " {
+                    cell.set_symbol("─").set_fg(*RULE_LINE);
+                }
+            }
+        }
+    }
+}
+
+/// The row after the last one sharing `row`'s block.
+fn block_end(rows: &[Row], row: usize) -> usize {
+    let start = rows[row].block_start;
+    row + rows[row..].iter().take_while(|other| other.block_start == start).count()
+}
+
+/// The scroll offset that keeps the selected cell, or the text cursor, in view.
+fn scroll_for(app: &mut App, tops: &[usize], cell: std::ops::Range<usize>, height: usize) -> usize {
+    let limit = tops[tops.len() - 1].saturating_sub(height);
+    if std::mem::take(&mut app.center) {
+        let scroll = tops[app.row].saturating_sub(height / 2).min(limit);
+        // Scrolling by the padding alone would only cut off the first day's.
+        return if scroll <= PADDING { 0 } else { scroll };
+    }
+    let (top, bottom) = match &app.mode {
+        Mode::Edit(editor) => {
+            let line = cell.start + editor.position(app.widths.of(app.column)).0;
+            (line.saturating_sub(1), line + 2)
+        }
+        // The start matters most when a cell is taller than the table.
+        _ => (cell.start - PADDING, (cell.end + PADDING).min(cell.start - PADDING + height)),
+    };
+    app.scroll.min(top).max(bottom.saturating_sub(height)).min(limit)
+}
+
+fn draw_date(
+    canvas: &mut Canvas,
+    app: &App,
+    date: NaiveDate,
+    column: Span1D,
+    lines: std::ops::Range<usize>,
+    text_style: Style,
+) {
+    let Some(timeline) = app.current() else { return };
+    let details = &timeline.details;
+    let middle = canvas.middle(&lines);
+    let mut marks = Vec::new();
+    if date == details.deadline {
+        marks.push((DEADLINE_MARK, *DEADLINE, *DEADLINE_TINT));
+    }
+    if details.vacation.contains(&date) {
+        marks.push((DAY_MARK, *VACATION, *VACATION_TINT));
+    }
+    if details.on_call.contains(&date) {
+        marks.push((DAY_MARK, *ON_CALL, *ON_CALL_TINT));
+    }
+
+    // The first mark colors the date; the others show as marks only.
+    let mut style = text_style;
+    if let Some((_, color, tint)) = marks.first() {
+        let is_past = date < app.today;
+        style = if is_past { text_style } else { fg(*color) };
+        canvas.fill(column.x, column.width, lines.clone(), Style::new().bg(*tint));
+    }
+    for (index, (mark, color, _)) in marks.iter().rev().enumerate() {
+        let x = column.x + column.width - 1 - index as u16;
+        if let Some(middle) = middle {
+            canvas.text(x, middle, mark, 1, fg(*color));
+        }
+    }
+    if date == details.deadline {
+        style = style.bold();
+    }
+    if date == app.today {
+        style = style.bold();
+        for line in lines.clone() {
+            canvas.text(column.x, line, "▌", 1, fg(*ACCENT));
+        }
+    }
+    if let Some(middle) = middle {
+        let day = format_day(date);
+        let x = column.x + (column.width - day.len() as u16) / 2;
+        canvas.text(x, middle, &day, day.len(), style);
+    }
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let hints: &[(&str, &str)] = match &app.mode {
+        Mode::Edit(_) => {
+            &[("Esc", "leave cell"), ("Tab", "next cell"), ("Ctrl+N", "next day or week")]
+        }
+        Mode::Navigate if app.current().is_none() => {
+            &[("n", "new"), ("i", "import"), ("q", "quit")]
+        }
+        _ => &[
+            ("Enter", "edit cell"),
+            ("s", "status"),
+            ("t", "today"),
+            ("n", "new"),
+            ("?", "all keys"),
+            ("q", "quit"),
+        ],
+    };
+    let line = match &app.message {
+        Some(message) => Line::styled(format!(" {message}"), fg(*ACCENT)),
+        None => key_hints(hints),
+    };
+    frame.buffer_mut().set_style(area, Style::new().bg(*PANEL));
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn key_hints(hints: &[(&str, &str)]) -> Line<'static> {
+    let spans = hints.iter().flat_map(|(key, action)| {
+        [
+            Span::styled(format!(" {key}"), fg(*ACCENT)),
+            Span::styled(format!(" {action}  "), fg(*MUTED)),
+        ]
+    });
+    Line::from(spans.collect::<Vec<_>>())
+}
+
+// Dialogs
+
+/// Draws an empty dialog and returns the area inside it.
+fn dialog(frame: &mut Frame, title: &str, width: u16, height: u16) -> Rect {
+    let area = frame.area().centered(Constraint::Length(width), Constraint::Length(height));
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(*ACCENT))
+        .title(Span::styled(format!(" {title} "), fg(*TEXT).bold()))
+        .style(Style::new().fg(*TEXT).bg(*PANEL));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    Rect { x: inner.x + 1, width: inner.width - 2, ..inner }
+}
+
+/// A one-line text field that scrolls sideways to keep the cursor in view.
+fn draw_input(frame: &mut Frame, editor: &Editor, area: Rect, focused: bool, placeholder: &str) {
+    let background = if focused { *EDITING } else { *BACKGROUND };
+    let buf = frame.buffer_mut();
+    buf.set_style(area, Style::new().bg(background));
+    let text = editor.text();
+    let (_, column) = editor.position(usize::MAX);
+    let width = usize::from(area.width.saturating_sub(2));
+    if text.is_empty() {
+        buf.set_stringn(area.x + 1, area.y, placeholder, width, fg(*MUTED));
+    }
+    let shift = column.saturating_sub(width.saturating_sub(1)) as u16;
+    let inner = Rect { x: area.x + 1, width: width as u16, ..area };
+    if !text.is_empty() {
+        frame.render_widget(Paragraph::new(text).scroll((0, shift)), inner);
+    }
+    if focused {
+        frame.set_cursor_position(Position::new(inner.x + column as u16 - shift, area.y));
+    }
+}
+
+fn draw_form(frame: &mut Frame, form: &Form) {
+    let title = if form.editing { "Edit timeline" } else { "Create timeline" };
+    let area = dialog(frame, title, 66, 20);
+    let line = |offset: u16| Rect { y: area.y + offset, height: 1, ..area };
+    let label = |focused: bool| if focused { fg(*ACCENT).bold() } else { Style::new().bold() };
+
+    let focused = form.focus == Field::Name;
+    frame.buffer_mut().set_string(area.x, area.y, "Name", label(focused));
+    let name = Rect { x: area.x + 6, width: area.width - 6, ..line(0) };
+    draw_input(frame, &form.name, name, focused, "");
+
+    for (index, (field, title, editor)) in [
+        (Field::Start, "Start date", &form.start),
+        (Field::End, "End date", &form.end),
+        (Field::Deadline, "Deadline", &form.deadline),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = area.x + index as u16 * 21;
+        let focused = form.focus == field;
+        frame.buffer_mut().set_string(x, area.y + 2, title, label(focused));
+        draw_input(frame, editor, Rect { x, width: 18, ..line(3) }, focused, "YYYY-MM-DD");
+    }
+    let hint = "Set the deadline after the end date to leave buffer days.";
+    frame.buffer_mut().set_string(area.x, area.y + 4, hint, fg(*MUTED));
+
+    for (x, field, title, cursor, days, (color, tint)) in [
+        (
+            area.x,
+            Field::Vacation,
+            "Vacation days",
+            form.vacation_cursor,
+            &form.vacation,
+            (*VACATION, *VACATION_TINT),
+        ),
+        (
+            area.x + 33,
+            Field::OnCall,
+            "On-call dates",
+            form.on_call_cursor,
+            &form.on_call,
+            (*ON_CALL, *ON_CALL_TINT),
+        ),
+    ] {
+        let focused = form.focus == field;
+        let count = days.iter().filter(|day| form.in_bounds(**day)).count();
+        let title = if count > 0 { format!("{title} ({count})") } else { title.to_string() };
+        let buf = frame.buffer_mut();
+        buf.set_string(x, area.y + 6, title, label(focused));
+        buf.set_string(x, area.y + 7, cursor.format("%B %Y").to_string(), Style::new());
+        buf.set_string(x, area.y + 8, "Mo  Tu  We  Th  Fr  Sa  Su", fg(*MUTED));
+        let first = cursor.with_day(1).unwrap_or(cursor);
+        let lead = first.weekday().num_days_from_monday();
+        for day in first.iter_days().take_while(|day| day.month() == cursor.month()) {
+            let cell = lead + day.day0();
+            let (column, week) = ((cell % 7) as u16, (cell / 7) as u16);
+            let mut style = if form.in_bounds(day) { Style::new() } else { fg(*LINE) };
+            if form.in_bounds(day) && days.contains(&day) {
+                style = fg(color).bg(tint).bold();
+            }
+            if focused && day == cursor {
+                style = Style::new().fg(*BACKGROUND).bg(*ACCENT).bold();
+            }
+            buf.set_string(x + column * 4, area.y + 9 + week, format!("{:>2}", day.day()), style);
+        }
+    }
+
+    let help = match form.focus {
+        Field::Name => "",
+        Field::Start | Field::End | Field::Deadline => {
+            "Type a date, or use ↑ ↓ to change it by a day."
+        }
+        Field::Vacation => "Arrows move, Space marks a day, PgUp/PgDn change month.",
+        Field::OnCall if form.range_start.is_some() => "Now press Space on the last day.",
+        Field::OnCall => "Space marks the first and last day, or clears a marked range.",
+    };
+    let buf = frame.buffer_mut();
+    buf.set_stringn(area.x, area.y + 15, help, area.width.into(), fg(*MUTED));
+    if let Some(error) = &form.error {
+        buf.set_stringn(area.x, area.y + 16, error, area.width.into(), fg(*ERROR));
+    }
+    let save = if form.editing { "save" } else { "create" };
+    let hints = key_hints(&[("Tab", "next field"), ("Enter", save), ("Esc", "cancel")]);
+    frame.render_widget(Paragraph::new(hints), line(17));
+}
+
+fn draw_prompt(frame: &mut Frame, prompt: &Prompt) {
+    let (title, label) = match prompt.kind {
+        PromptKind::Import => ("Import CSV", "Path of the file, or drop it on this window:"),
+        PromptKind::Export => ("Export CSV", "Save as:"),
+    };
+    let area = dialog(frame, title, 68, 7);
+    frame.buffer_mut().set_string(area.x, area.y, label, fg(*MUTED));
+    draw_input(frame, &prompt.path, Rect { y: area.y + 1, height: 1, ..area }, true, "");
+    if let Some(error) = &prompt.error {
+        let lines: Vec<Line> = wrap(error, area.width.into()).into_iter().map(Line::from).collect();
+        let area = Rect { y: area.y + 2, height: 2, ..area };
+        frame.render_widget(Paragraph::new(lines).style(fg(*ERROR)), area);
+    }
+    let save = if matches!(prompt.kind, PromptKind::Import) { "import" } else { "export" };
+    let hints = key_hints(&[("Enter", save), ("Esc", "cancel")]);
+    frame.render_widget(Paragraph::new(hints), Rect { y: area.y + 4, height: 1, ..area });
+}
+
+fn draw_confirm(frame: &mut Frame, app: &App) {
+    let Some(timeline) = app.current() else { return };
+    let area = dialog(frame, "Delete timeline", 56, 5);
+    let name = truncate(&timeline.details.name, 24);
+    let lines = vec![
+        Line::from(format!("Delete \"{name}\" and everything in it?")),
+        Line::default(),
+        key_hints(&[("y", "delete"), ("any other key", "keep it")]),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_help(frame: &mut Frame) {
+    const LEFT: &[(&str, &str)] = &[
+        ("", "Moving"),
+        ("Arrows", "Select a cell"),
+        ("Tab", "Next cell"),
+        ("j  k", "Next, previous week"),
+        ("t", "Today"),
+        ("d", "Deadline"),
+        ("Home End", "First, last day"),
+        ("", ""),
+        ("", "Writing"),
+        ("Enter", "Edit the cell"),
+        ("w", "Edit the current task"),
+        ("l", "Today's log"),
+        ("s", "Change task status"),
+    ];
+    const RIGHT: &[(&str, &str)] = &[
+        ("", "While editing"),
+        ("Esc", "Leave the cell"),
+        ("Enter", "New line"),
+        ("Tab", "Next cell"),
+        ("Ctrl+N", "Next day or week"),
+        ("", ""),
+        ("", "Timelines"),
+        ("[  ]", "Previous, next"),
+        ("n  e", "New, edit"),
+        ("x", "Delete"),
+        ("i  o", "Import, export CSV"),
+        ("m", "Show or hide menu"),
+        ("q", "Quit"),
+    ];
+    let area = dialog(frame, "Keys", 68, 17);
+    let buf = frame.buffer_mut();
+    for (x, entries) in [(area.x, LEFT), (area.x + 34, RIGHT)] {
+        for (index, (key, action)) in entries.iter().enumerate() {
+            let y = area.y + index as u16;
+            if key.is_empty() {
+                buf.set_string(x, y, action, Modifier::BOLD);
+            } else {
+                buf.set_string(x, y, key, fg(*ACCENT));
+                buf.set_string(x + 10, y, action, fg(*TEXT));
+            }
+        }
+    }
+    let hint = Rect { y: area.y + 14, height: 1, ..area };
+    frame.render_widget(Paragraph::new(key_hints(&[("Esc", "close")])), hint);
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut result = String::new();
+    for c in text.chars() {
+        if result.width() + c.to_string().width() + 1 > width {
+            break;
+        }
+        result.push(c);
+    }
+    result + "…"
+}

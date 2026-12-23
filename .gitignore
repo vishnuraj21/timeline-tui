@@ -1,0 +1,27 @@
+# Build output
+/target/
+
+# Backups left by rustfmt
+**/*.rs.bk
+
+# Profiling and debug files
+*.profraw
+*.pdb
+
+# Logs
+*.log
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Local Claude Code settings
+.claude/settings.local.json
