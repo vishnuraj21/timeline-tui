@@ -216,7 +216,7 @@ fn status_line(task: &Task) -> (String, Style) {
 
 fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     // Columns, separated by one-cell lines.
-    let (ww_width, date_width) = (4, 19);
+    let (ww_width, date_width) = (4, 21);
     let rest = area.width - ww_width - date_width - 4;
     let (task_width, log_width) = (rest * 38 / 100, rest * 35 / 100);
     let mut x = area.x;
@@ -415,7 +415,11 @@ fn draw_padding(buf: &mut Buffer, app: &App, area: Rect, tops: &[usize], merged:
             let upper_color = upper.or(lower).unwrap_or(*BACKGROUND);
             let lower_color = lower.unwrap_or(upper_color);
             let cell = &mut buf[(x, y)];
-            if upper_color != lower_color {
+            if cell.symbol() == "│" {
+                // Column lines run through unbroken, so they can't show two colors.
+                let is_plain = lower_color == *BACKGROUND;
+                cell.set_bg(if is_plain { lower_color } else { upper_color });
+            } else if upper_color != lower_color {
                 cell.set_symbol("▀").set_fg(upper_color).set_bg(lower_color);
             } else {
                 cell.set_bg(lower_color);
@@ -482,7 +486,8 @@ fn draw_date(
         canvas.fill(column.x, column.width, lines.clone(), Style::new().bg(*tint));
     }
     for (index, (mark, color, _)) in marks.iter().rev().enumerate() {
-        let x = column.x + column.width - 1 - index as u16;
+        // One column stays free before the border.
+        let x = column.x + column.width - 2 - index as u16;
         if let Some(middle) = middle {
             canvas.text(x, middle, mark, 1, fg(*color));
         }

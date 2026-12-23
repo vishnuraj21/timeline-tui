@@ -157,6 +157,24 @@ fn exports_imports_and_deletes() {
 }
 
 #[test]
+fn column_lines_have_no_gaps() {
+    let mut h = Harness::with_timeline("lines");
+    for keys in ["", "j", "l", "d"] {
+        h.keys(keys);
+        let screen = h.screen();
+        // From the headings to the line above the footer.
+        let lines: Vec<Vec<char>> = screen.lines().map(|line| line.chars().collect()).collect();
+        let columns: Vec<usize> = (0..130).filter(|x| lines[1][*x] == '│').collect();
+        assert_eq!(columns.len(), 4);
+        for (y, line) in lines.iter().enumerate().take(29).skip(1) {
+            for x in &columns {
+                assert_eq!(line[*x], '│', "gap at {x}, {y} after {keys:?} in\n{screen}");
+            }
+        }
+    }
+}
+
+#[test]
 fn draws_at_any_size() {
     let mut h = Harness::with_timeline("sizes");
     h.keys("wA long task that has to wrap over quite a few lines in a narrow window");
