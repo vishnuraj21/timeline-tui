@@ -24,11 +24,20 @@ cargo install --locked --git https://github.com/vishnuraj21/timeline-tui
 
 Then start it with `timeline-tui`. On Windows, use Windows Terminal. Run the same command again to update.
 
-Press `?` in the app for all keys. The window must be at least 70 by 22; 110 columns or more also shows the menu.
+Press `?` in the app for all keys, and `c` to switch between dark and light colors. The window must be at least 70 by 22; 110 columns or more also shows the menu.
 
 ## Tasks
 
 A week can have several tasks, each with its own status. Press `a` to add one, or `Enter` while writing one to start the next. The up and down arrows select a task, and `s` changes its status. To remove a task, clear its text.
+
+## Icons
+
+Ghostty and WezTerm have the icons for vacation, on call and the deadline built in. In other terminals, simpler ones are used. To get the full icons there:
+
+1. Install a [Nerd Font](https://www.nerdfonts.com/font-downloads), such as JetBrainsMono Nerd Font, and select it in the terminal's settings.
+2. Set `TIMELINE_TUI_ICONS` to `nerd` and open a new terminal. In Windows, run `setx TIMELINE_TUI_ICONS nerd`. Elsewhere, add `export TIMELINE_TUI_ICONS=nerd` to your shell's startup file.
+
+Set it to `plain` for the simpler icons everywhere.
 
 ## Your data
 

@@ -79,6 +79,8 @@ pub struct App {
     pub menu_open: Option<bool>,
     pub message: Option<String>,
     pub quit: bool,
+    /// Whether the light theme is on.
+    pub light: bool,
 
     // Set while drawing, and needed to move by wrapped line and to scroll.
     pub widths: TextWidths,
@@ -93,6 +95,7 @@ impl App {
         let message =
             (!unreadable.is_empty()).then(|| format!("Could not read {}", unreadable.join(", ")));
         let mut app = Self {
+            light: store.is_light(),
             store,
             today,
             timelines,
@@ -279,6 +282,12 @@ impl App {
                     error: None,
                     overwrite: None,
                 });
+            }
+            KeyCode::Char('c') => {
+                self.light = !self.light;
+                if let Err(error) = self.store.set_light(self.light) {
+                    self.message = Some(format!("The theme could not be saved: {error}"));
+                }
             }
             KeyCode::Char('m') => self.menu_open = Some(!self.menu_visible),
             _ if self.current().is_none() => {}

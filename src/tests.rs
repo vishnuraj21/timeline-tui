@@ -6,12 +6,14 @@ use ratatui::{
     Terminal,
     backend::TestBackend,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::Modifier,
 };
 
 use crate::{
     app::{App, Column, Mode},
     model::{Status, tests::day},
     store::Store,
+    theme::DONE,
     ui,
 };
 
@@ -91,6 +93,11 @@ fn creates_edits_and_reloads() {
     h.press(KeyCode::Esc);
     h.keys("sss");
     assert!(h.screen().contains("✓ Done"));
+    // Bold and green, also while selected.
+    let buffer = h.terminal.backend().buffer();
+    let check = buffer.content.iter().find(|cell| cell.symbol() == "✓").unwrap();
+    assert_eq!(check.fg, *DONE);
+    assert!(check.modifier.contains(Modifier::BOLD));
     h.keys("lquit is typed, not run");
     assert!(!h.app.quit);
 
@@ -245,6 +252,19 @@ fn exports_imports_and_deletes() {
     // Nothing here should fail without a timeline.
     h.keys("tdjklwsa[]exo");
     h.press(KeyCode::Down);
+}
+
+#[test]
+fn switches_and_remembers_the_theme() {
+    let mut h = Harness::with_timeline("theme");
+    let background = |h: &Harness| h.terminal.backend().buffer()[(129, 20)].bg;
+    let dark = background(&h);
+    h.keys("c");
+    assert_ne!(background(&h), dark);
+    let reopened = App::new(Store::open(h.dir.clone()).unwrap(), day("2026-12-22")).unwrap();
+    assert!(reopened.light && reopened.message.is_none());
+    h.keys("c");
+    assert_eq!(background(&h), dark);
 }
 
 #[test]

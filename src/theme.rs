@@ -1,7 +1,10 @@
-//! Warm charcoal and cream with a few earthy accents. The accents color text and marks; behind
-//! them are only faint tints of the same hues, all about equally dark.
+//! The dark theme is warm charcoal and cream with a few earthy accents. The accents color text
+//! and marks; behind them are only faint tints of the same hues, all about equally dark.
+//!
+//! The light theme has the web app's colors, with its green and orange darkened to be readable
+//! as text.
 
-use std::sync::LazyLock;
+use std::{cell::Cell, ops::Deref, sync::LazyLock};
 
 use ratatui::style::Color;
 
@@ -27,32 +30,61 @@ fn color(hex: u32) -> Color {
     Color::Indexed(nearest.map_or(7, |(index, _)| index))
 }
 
+thread_local! {
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Picks the theme for everything drawn after this.
+pub fn set_light(light: bool) {
+    LIGHT.set(light);
+}
+
+/// A color of the current theme, read as `*NAME`.
+pub struct Shade {
+    dark: LazyLock<Color>,
+    light: LazyLock<Color>,
+}
+
+impl Deref for Shade {
+    type Target = Color;
+
+    fn deref(&self) -> &Color {
+        if LIGHT.get() { &self.light } else { &self.dark }
+    }
+}
+
 macro_rules! palette {
-    ($($name:ident = $hex:literal;)*) => {
-        $(pub static $name: LazyLock<Color> = LazyLock::new(|| color($hex));)*
+    ($($name:ident = $dark:literal, $light:literal;)*) => {
+        $(pub static $name: Shade = Shade {
+            dark: LazyLock::new(|| color($dark)),
+            light: LazyLock::new(|| color($light)),
+        };)*
     };
 }
 
+// Dark, then light.
 palette! {
-    BACKGROUND = 0x1c1a18;
-    PANEL = 0x242120;
-    LINE = 0x3d3733;
-    RULE_LINE = 0x2f2a27;
-    TEXT = 0xd9d0c1;
-    MUTED = 0x928879;
-    ACCENT = 0x8dbbaa;
-    TODAY = 0x322e2a;
-    THIS_WEEK = 0x22201d;
-    WEEKEND = 0x262321;
-    CURSOR = 0x5c4f28;
-    EDITING = 0x121110;
-    VACATION = 0xadb97d;
-    VACATION_TINT = 0x2b2c20;
-    ON_CALL = 0xdba866;
-    ON_CALL_TINT = 0x352a1d;
-    DEADLINE = 0xdf857c;
-    DEADLINE_TINT = 0x402826;
-    DEADLINE_ROW = 0x2b211f;
-    BLOCKED = 0xc09fbd;
-    ERROR = 0xdf857c;
+    BACKGROUND = 0x1c1a18, 0xffffff;
+    PANEL = 0x242120, 0xf6f7f9;
+    LINE = 0x3d3733, 0xe1e4ea;
+    RULE_LINE = 0x2f2a27, 0xe1e4ea;
+    TEXT = 0xd9d0c1, 0x2a303c;
+    MUTED = 0x928879, 0x626a79;
+    ACCENT = 0x8dbbaa, 0x4a5f8a;
+    TODAY = 0x322e2a, 0xe4eaf5;
+    THIS_WEEK = 0x22201d, 0xf5f7fb;
+    WEEKEND = 0x262321, 0xf1f2f5;
+    CURSOR = 0x5c4f28, 0xf7edcb;
+    EDITING = 0x121110, 0xf7edcb;
+    VACATION = 0xadb97d, 0x3a6249;
+    VACATION_TINT = 0x2b2c20, 0xd0e1d5;
+    ON_CALL = 0xdba866, 0x85501f;
+    ON_CALL_TINT = 0x352a1d, 0xf1d6bc;
+    DEADLINE = 0xdf857c, 0xb0493f;
+    DEADLINE_TEXT = 0xdf857c, 0xffffff;
+    DEADLINE_TINT = 0x402826, 0xb0493f;
+    DEADLINE_ROW = 0x2b211f, 0xf8edeb;
+    DONE = 0x9fc67c, 0x2b6a40;
+    BLOCKED = 0xc09fbd, 0x566075;
+    ERROR = 0xdf857c, 0xb0493f;
 }

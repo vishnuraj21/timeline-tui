@@ -53,6 +53,14 @@ impl Store {
         fs::remove_file(self.path(timeline))
     }
 
+    pub fn is_light(&self) -> bool {
+        fs::read_to_string(self.dir.join("theme")).is_ok_and(|theme| theme.trim() == "light")
+    }
+
+    pub fn set_light(&self, light: bool) -> io::Result<()> {
+        fs::write(self.dir.join("theme"), if light { "light\n" } else { "dark\n" })
+    }
+
     fn path(&self, timeline: &Timeline) -> PathBuf {
         self.dir.join(format!("{}.json", timeline.id))
     }

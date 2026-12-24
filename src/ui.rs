@@ -1,5 +1,7 @@
 //! Drawing.
 
+use std::sync::LazyLock;
+
 use chrono::{Datelike, Local, NaiveDate};
 use ratatui::{
     Frame,
@@ -21,9 +23,37 @@ use crate::{
 
 const MENU_WIDTH: u16 = 28;
 /// Marks at the right of a date, in the color of what they stand for.
-const VACATION_MARK: &str = "☀";
-const ON_CALL_MARK: &str = "!";
-const DEADLINE_MARK: &str = "⚑";
+struct Marks {
+    vacation: &'static str,
+    on_call: &'static str,
+    deadline: &'static str,
+    /// Columns each takes, with the free one after it.
+    width: u16,
+}
+
+/// Icons from Nerd Fonts, for terminals that have those built in. They draw an icon
+/// larger when the column after it is free.
+const ICONS: Marks =
+    Marks { vacation: "\u{f185}", on_call: "\u{f12a}", deadline: "\u{f024}", width: 2 };
+const PLAIN: Marks = Marks { vacation: "☀", on_call: "!", deadline: "⚑", width: 1 };
+
+static MARKS: LazyLock<Marks> = LazyLock::new(|| {
+    let variable = |name| std::env::var(name).unwrap_or_default();
+    if has_icons(&variable("TIMELINE_TUI_ICONS"), &variable("TERM_PROGRAM")) {
+        ICONS
+    } else {
+        PLAIN
+    }
+});
+
+/// The font can't be asked, so other terminals need the setting.
+fn has_icons(setting: &str, terminal: &str) -> bool {
+    match setting.trim().to_lowercase().as_str() {
+        "nerd" => true,
+        "plain" => false,
+        _ => matches!(terminal, "ghostty" | "WezTerm"),
+    }
+}
 const MIN_WIDTH: u16 = 70;
 const MIN_HEIGHT: u16 = 22;
 
@@ -33,10 +63,11 @@ fn fg(color: Color) -> Style {
 
 /// The exclamation mark is thin, so it is bold to match the others.
 fn mark_style(mark: &str, color: Color) -> Style {
-    if mark == ON_CALL_MARK { fg(color).bold() } else { fg(color) }
+    if mark == MARKS.on_call { fg(color).bold() } else { fg(color) }
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    set_light(app.light);
     let area = frame.area();
     frame.buffer_mut().set_style(area, Style::new().fg(*TEXT).bg(*BACKGROUND));
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
@@ -134,9 +165,9 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     };
     let mut legend = vec![
         entry("▌", *ACCENT, "Today".into()),
-        entry(VACATION_MARK, *VACATION, "Vacation".into()),
-        entry(ON_CALL_MARK, *ON_CALL, "On call".into()),
-        entry(DEADLINE_MARK, *DEADLINE, "Deadline".into()),
+        entry(MARKS.vacation, *VACATION, "Vacation".into()),
+        entry(MARKS.on_call, *ON_CALL, "On call".into()),
+        entry(MARKS.deadline, *DEADLINE, "Deadline".into()),
     ];
     if details.buffer_days() > 0 {
         legend.push(entry("╱╱", *MUTED, plural(details.buffer_days(), "buffer day")));
@@ -214,7 +245,7 @@ fn status_line(task: &Task) -> (String, Style) {
         Status::ToDo => ("○", fg(*MUTED)),
         Status::InProgress => ("◐", fg(*ACCENT)),
         Status::Blocked => ("■", fg(*BLOCKED).bold()),
-        Status::Done => ("✓", fg(*MUTED)),
+        Status::Done => ("✓", fg(*DONE).bold()),
     };
     let mut text = format!("{icon} {}", task.status.label());
     if let Some(at) = task.done_at {
@@ -225,7 +256,7 @@ fn status_line(task: &Task) -> (String, Style) {
 
 fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     // Columns, separated by one-cell lines.
-    let (ww_width, date_width) = (4, 21);
+    let (ww_width, date_width) = (4, 17 + 4 * MARKS.width);
     let rest = area.width - ww_width - date_width - 4;
     let (task_width, log_width) = (rest * 38 / 100, rest * 35 / 100);
     let mut x = area.x;
@@ -355,7 +386,7 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         for (task, task_lines) in app.tasks(index).iter().zip(app.task_lines(index)) {
             let mut line = lines.start + task_lines.start;
             let style = if task.status == Status::Done {
-                fg(*MUTED).add_modifier(Modifier::CROSSED_OUT)
+                fg(*DONE).bold().add_modifier(Modifier::CROSSED_OUT)
             } else if is_past {
                 fg(*MUTED)
             } else {
@@ -394,7 +425,13 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 frame.set_cursor_position((span.x + 1 + column as u16, y));
             }
         }
-        _ => canvas.fill(span.x, span.width, cell, fg(*TEXT).bg(*CURSOR)),
+        _ => {
+            // Done tasks stay green when selected.
+            let is_done = app.column == Column::Task
+                && app.tasks(app.row).get(app.task).is_some_and(|task| task.status == Status::Done);
+            let style = if is_done { Style::new() } else { fg(*TEXT) };
+            canvas.fill(span.x, span.width, cell, style.bg(*CURSOR));
+        }
     }
     draw_padding(frame.buffer_mut(), app, body, &tops, [ww, task_column]);
 }
@@ -484,27 +521,37 @@ fn draw_date(
     let middle = canvas.middle(&lines);
     let mut marks = Vec::new();
     if date == details.deadline {
-        marks.push((DEADLINE_MARK, *DEADLINE, *DEADLINE_TINT));
+        marks.push((MARKS.deadline, *DEADLINE_TEXT, *DEADLINE_TINT));
     }
     if details.vacation.contains(&date) {
-        marks.push((VACATION_MARK, *VACATION, *VACATION_TINT));
+        marks.push((MARKS.vacation, *VACATION, *VACATION_TINT));
     }
     if details.on_call.contains(&date) {
-        marks.push((ON_CALL_MARK, *ON_CALL, *ON_CALL_TINT));
+        marks.push((MARKS.on_call, *ON_CALL, *ON_CALL_TINT));
     }
 
+    // The light theme fills the deadline with solid red, where only white is readable.
+    let is_solid = app.light && date == details.deadline;
     // The first mark colors the date; the others show as marks only.
     let mut style = text_style;
     if let Some((_, color, tint)) = marks.first() {
         let is_past = date < app.today;
-        style = if is_past { text_style } else { fg(*color) };
+        style = if is_past && !is_solid { text_style } else { fg(*color) };
         canvas.fill(column.x, column.width, lines.clone(), Style::new().bg(*tint));
     }
+    // All three together only fit without free columns between them.
+    let step = if marks.len() > 2 { 1 } else { MARKS.width };
     for (index, (mark, color, _)) in marks.iter().rev().enumerate() {
         // One column stays free before the border.
-        let x = column.x + column.width - 2 - index as u16;
+        let x = column.x + column.width - 1 - MARKS.width - index as u16 * step;
         if let Some(middle) = middle {
-            canvas.text(x, middle, mark, 1, mark_style(mark, *color));
+            canvas.text(
+                x,
+                middle,
+                mark,
+                1,
+                mark_style(mark, if is_solid { *DEADLINE_TEXT } else { *color }),
+            );
         }
     }
     if date == details.deadline {
@@ -746,6 +793,7 @@ fn draw_help(frame: &mut Frame) {
         ("x", "Delete"),
         ("i  o", "Import, export CSV"),
         ("m", "Show or hide menu"),
+        ("c", "Light or dark colors"),
         ("q", "Quit"),
     ];
     let area = dialog(frame, "Keys", 68, 18);
@@ -777,4 +825,15 @@ fn truncate(text: &str, width: usize) -> String {
         result.push(c);
     }
     result + "…"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_icons;
+
+    #[test]
+    fn the_icon_setting_wins_over_the_terminal() {
+        assert!(has_icons("", "ghostty") && !has_icons("", ""));
+        assert!(has_icons("Nerd ", "") && !has_icons("plain", "ghostty"));
+    }
 }
