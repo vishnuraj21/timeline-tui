@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the latest timeline-tui on macOS or Linux.
+# Installs the latest timeline-tui on Linux.
 # Set TIMELINE_TUI_BIN_DIR to install somewhere other than ~/.local/bin.
 set -eu
 
@@ -13,13 +13,8 @@ main() {
         *) fail "there is no build for $(uname -m) processors" ;;
     esac
     case $(uname -s) in
-        Darwin)
-            # Asks about the Mac itself, since a terminal under Rosetta says x86_64.
-            if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
-                fail "there is no build for Intel Macs, but the README explains how to build it"
-            fi
-            target=aarch64-apple-darwin
-            ;;
+        Darwin) fail "there is no download for macOS. With Rust installed, run:
+  cargo install --locked --git https://github.com/vishnuraj21/timeline-tui" ;;
         Linux) target=$arch-unknown-linux-musl ;;
         *) fail "there is no build for $(uname -s)" ;;
     esac
