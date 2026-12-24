@@ -13,7 +13,13 @@ main() {
         *) fail "there is no build for $(uname -m) processors" ;;
     esac
     case $(uname -s) in
-        Darwin) target=$arch-apple-darwin ;;
+        Darwin)
+            # Asks about the Mac itself, since a terminal under Rosetta says x86_64.
+            if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+                fail "there is no build for Intel Macs, but the README explains how to build it"
+            fi
+            target=aarch64-apple-darwin
+            ;;
         Linux) target=$arch-unknown-linux-musl ;;
         *) fail "there is no build for $(uname -s)" ;;
     esac

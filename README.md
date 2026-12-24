@@ -4,7 +4,7 @@ Plan and track weekly tasks in the terminal.
 
 ## Install
 
-macOS and Linux:
+macOS (Apple silicon) and Linux:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/vishnuraj21/timeline-tui/main/install.sh | sh
