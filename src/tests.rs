@@ -96,7 +96,7 @@ fn creates_edits_and_reloads() {
 
     let reloaded = App::new(Store::open(h.dir.clone()).unwrap(), day("2026-12-22")).unwrap();
     assert_eq!(reloaded.timelines, h.app.timelines);
-    let task = &reloaded.timelines[0].tasks[&day("2026-12-21")];
+    let task = &reloaded.timelines[0].tasks[&day("2026-12-21")][0];
     assert_eq!((task.text.as_str(), task.status), ("Ship it", Status::Done));
     assert!(task.done_at.is_some());
 }
@@ -132,6 +132,97 @@ fn moves_around() {
 }
 
 #[test]
+fn keeps_several_tasks_a_week() {
+    let mut h = Harness::with_timeline("tasks");
+    let tasks = |h: &Harness| -> Vec<(String, Status)> {
+        let tasks = h.app.timelines[0].tasks.get(&day("2026-12-21"));
+        tasks.into_iter().flatten().map(|task| (task.text.clone(), task.status)).collect()
+    };
+    let list = |entries: &[(&str, Status)]| -> Vec<(String, Status)> {
+        entries.iter().map(|(text, status)| (text.to_string(), *status)).collect()
+    };
+    use Status::*;
+
+    // Enter goes on to the next task, and out of an empty one.
+    h.keys("wOne");
+    h.press(KeyCode::Enter);
+    h.keys("Two");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.app.mode, Mode::Navigate));
+    assert_eq!(tasks(&h), list(&[("One", ToDo), ("Two", ToDo)]));
+
+    // The status belongs to the selected task.
+    assert_eq!(h.app.task, 1);
+    h.keys("sss");
+    h.press(KeyCode::Up);
+    h.keys("s");
+    assert_eq!(tasks(&h), list(&[("One", InProgress), ("Two", Done)]));
+    let screen = h.screen();
+    assert!(screen.contains("◐ In progress") && screen.contains("✓ Done"), "{screen}");
+
+    // Adding from any column, and between two others.
+    h.press(KeyCode::Right);
+    h.keys("aThree");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter);
+    h.keys("Between");
+    h.press(KeyCode::Esc);
+    let four = [("One", InProgress), ("Between", ToDo), ("Two", Done), ("Three", ToDo)];
+    assert_eq!(tasks(&h), list(&four));
+
+    // Up and down pass through each task, then on to the next week.
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    assert_eq!((h.date().as_str(), h.app.task), ("2026-12-22", 3));
+    h.press(KeyCode::Down);
+    assert_eq!((h.date().as_str(), h.app.task), ("2026-12-26", 0));
+    h.press(KeyCode::Up);
+    assert_eq!((h.date().as_str(), h.app.task), ("2026-12-21", 3));
+
+    // A cleared task goes away, and moving on lands on the one after it.
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter);
+    h.app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    h.press(KeyCode::Down);
+    assert_eq!(h.app.cell_text(h.app.row, Column::Task), "Two");
+    h.press(KeyCode::Esc);
+    let three = [("One", InProgress), ("Two", Done), ("Three", ToDo)];
+    assert_eq!(tasks(&h), list(&three));
+
+    // "w" opens the first task still to do, and an unused new one leaves no trace.
+    h.keys("w");
+    assert_eq!(h.app.task, 0);
+    h.press(KeyCode::Esc);
+    h.keys("a");
+    h.press(KeyCode::Tab);
+    h.press(KeyCode::Esc);
+    assert_eq!(tasks(&h), list(&three));
+
+    let reloaded = App::new(Store::open(h.dir.clone()).unwrap(), day("2026-12-22")).unwrap();
+    assert_eq!(reloaded.timelines, h.app.timelines);
+}
+
+#[test]
+fn reads_files_with_one_task_a_week() {
+    let mut h = Harness::with_timeline("old");
+    h.keys("wOld");
+    h.press(KeyCode::Esc);
+    let path = h.dir.join(format!("{}.json", h.app.timelines[0].id));
+    let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let task = file["tasks"]["2026-12-21"][0].take();
+    assert_eq!(task["text"], "Old");
+    file["tasks"]["2026-12-21"] = task;
+    fs::write(&path, file.to_string()).unwrap();
+    let reloaded = App::new(Store::open(h.dir.clone()).unwrap(), day("2026-12-22")).unwrap();
+    assert_eq!(reloaded.timelines, h.app.timelines);
+}
+
+#[test]
 fn exports_imports_and_deletes() {
     let mut h = Harness::with_timeline("files");
     h.keys("lnote");
@@ -152,7 +243,7 @@ fn exports_imports_and_deletes() {
     h.keys("xyxy");
     assert!(h.screen().contains("No timelines yet"));
     // Nothing here should fail without a timeline.
-    h.keys("tdjklws[]exo");
+    h.keys("tdjklwsa[]exo");
     h.press(KeyCode::Down);
 }
 
@@ -178,6 +269,10 @@ fn column_lines_have_no_gaps() {
 fn draws_at_any_size() {
     let mut h = Harness::with_timeline("sizes");
     h.keys("wA long task that has to wrap over quite a few lines in a narrow window");
+    for _ in 0..12 {
+        h.press(KeyCode::Enter);
+        h.keys("Another task in the same week");
+    }
     for (width, height) in [(200, 60), (130, 30), (80, 24), (70, 22), (30, 5), (1, 1)] {
         h.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         for key in ["", "m", "m", "?"] {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc, Weekday};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -137,8 +137,8 @@ pub struct Timeline {
     #[serde(flatten)]
     pub details: Details,
     /// Keyed by block, see [`block_key`].
-    #[serde(default)]
-    pub tasks: BTreeMap<NaiveDate, Task>,
+    #[serde(default, deserialize_with = "read_tasks")]
+    pub tasks: BTreeMap<NaiveDate, Vec<Task>>,
     #[serde(default)]
     pub notes: BTreeMap<NaiveDate, Notes>,
 }
@@ -153,6 +153,31 @@ impl Timeline {
             notes: BTreeMap::new(),
         }
     }
+}
+
+/// Files from before a week could have several tasks hold just one, not in a list.
+fn read_tasks<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<NaiveDate, Vec<Task>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        One(Task),
+        Many(Vec<Task>),
+    }
+    let saved = BTreeMap::<NaiveDate, Saved>::deserialize(deserializer)?;
+    let mut tasks = BTreeMap::new();
+    for (block, saved) in saved {
+        let mut list = match saved {
+            Saved::One(task) => vec![task],
+            Saved::Many(list) => list,
+        };
+        list.retain(|task| !task.is_blank());
+        if !list.is_empty() {
+            tasks.insert(block, list);
+        }
+    }
+    Ok(tasks)
 }
 
 /// One day in the table.
@@ -174,7 +199,7 @@ pub fn is_weekend(date: NaiveDate) -> bool {
     matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
-/// Days sharing one task: the week's Monday for Mon–Fri, the day itself for Sat/Sun.
+/// Days sharing their tasks: the week's Monday for Mon–Fri, the day itself for Sat/Sun.
 pub fn block_key(date: NaiveDate) -> NaiveDate {
     if is_weekend(date) {
         date

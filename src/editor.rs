@@ -8,20 +8,20 @@ use crate::model::clean_text;
 
 /// Splits text into lines of at most `width` columns, breaking at spaces where
 /// possible. Lines are half-open ranges of grapheme indexes.
-fn wrap_ranges(graphemes: &[String], width: usize) -> Vec<(usize, usize)> {
+fn wrap_ranges<S: AsRef<str>>(graphemes: &[S], width: usize) -> Vec<(usize, usize)> {
     let width = width.max(1);
     let mut lines = Vec::new();
     let (mut start, mut used, mut after_space) = (0, 0, None);
     let mut i = 0;
     while i < graphemes.len() {
-        let grapheme = graphemes[i].as_str();
+        let grapheme = graphemes[i].as_ref();
         if grapheme == "\n" {
             lines.push((start, i));
             (start, used, after_space) = (i + 1, 0, None);
             i += 1;
             continue;
         }
-        let columns = grapheme.width();
+        let columns = if grapheme.len() == 1 { 1 } else { grapheme.width() };
         // A space at the end of a full line hangs past the edge instead of wrapping.
         if used + columns > width && grapheme != " " && i > start {
             let split = after_space.unwrap_or(i);
@@ -41,15 +41,35 @@ fn wrap_ranges(graphemes: &[String], width: usize) -> Vec<(usize, usize)> {
 }
 
 fn split(text: &str) -> Vec<String> {
-    text.graphemes(true).map(str::to_string).collect()
+    graphemes(text).into_iter().map(str::to_string).collect()
+}
+
+/// The characters as people see them, such as an emoji made of several code points.
+fn graphemes(text: &str) -> Vec<&str> {
+    // Finding them is slow, and in plain text each byte is one.
+    if text.is_ascii() && !text.contains('\r') {
+        text.split_inclusive(|_| true).collect()
+    } else {
+        text.graphemes(true).collect()
+    }
 }
 
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let graphemes = split(text);
+    let graphemes = graphemes(text);
     wrap_ranges(&graphemes, width)
         .into_iter()
         .map(|(start, end)| graphemes[start..end].concat())
         .collect()
+}
+
+/// How many lines `wrap` gives. Runs for every day on each key press, so the usual
+/// short text is answered without looking at its characters one by one.
+pub fn line_count(text: &str, width: usize) -> usize {
+    if text.len() <= width && text.is_ascii() && !text.contains('\n') {
+        return 1;
+    }
+    let graphemes = graphemes(text);
+    wrap_ranges(&graphemes, width).len()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,6 +211,11 @@ mod tests {
         assert_eq!(wrap("a\n\nb\n", 5), ["a", "", "b", ""]);
         assert_eq!(wrap("", 5), [""]);
         assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+        for text in ["", "one", "one two three", "abcdefgh", "a\n\nb\n", "日本語", "é e "] {
+            for width in 1..10 {
+                assert_eq!(line_count(text, width), wrap(text, width).len(), "{text:?} {width}");
+            }
+        }
     }
 
     #[test]

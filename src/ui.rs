@@ -21,13 +21,19 @@ use crate::{
 
 const MENU_WIDTH: u16 = 28;
 /// Marks at the right of a date, in the color of what they stand for.
-const DAY_MARK: &str = "●";
+const VACATION_MARK: &str = "☀";
+const ON_CALL_MARK: &str = "!";
 const DEADLINE_MARK: &str = "⚑";
 const MIN_WIDTH: u16 = 70;
 const MIN_HEIGHT: u16 = 22;
 
 fn fg(color: Color) -> Style {
     Style::new().fg(color)
+}
+
+/// The exclamation mark is thin, so it is bold to match the others.
+fn mark_style(mark: &str, color: Color) -> Style {
+    if mark == ON_CALL_MARK { fg(color).bold() } else { fg(color) }
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -121,12 +127,15 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let entry = |mark: &'static str, color: Color, label: String| {
-        [Span::styled(mark, fg(color)), Span::styled(format!(" {label}   "), fg(*MUTED))]
+        [
+            Span::styled(mark, mark_style(mark, color)),
+            Span::styled(format!(" {label}   "), fg(*MUTED)),
+        ]
     };
     let mut legend = vec![
         entry("▌", *ACCENT, "Today".into()),
-        entry(DAY_MARK, *VACATION, "Vacation".into()),
-        entry(DAY_MARK, *ON_CALL, "On call".into()),
+        entry(VACATION_MARK, *VACATION, "Vacation".into()),
+        entry(ON_CALL_MARK, *ON_CALL, "On call".into()),
         entry(DEADLINE_MARK, *DEADLINE, "Deadline".into()),
     ];
     if details.buffer_days() > 0 {
@@ -253,20 +262,27 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     for height in app.row_heights() {
         tops.push(tops[tops.len() - 1] + height);
     }
-    let cell_start = |row: usize| match app.column {
-        Column::Task => app.rows[row].block_start,
-        _ => row,
+    let cell = match app.column {
+        Column::Task => {
+            let start = tops[app.rows[app.row].block_start];
+            match app.task_lines(app.row).as_slice() {
+                [] | [_] => start..tops[block_end(&app.rows, app.row)] - PADDING,
+                tasks => start + tasks[app.task].start..start + tasks[app.task].end,
+            }
+        }
+        _ => tops[app.row]..tops[app.row + 1] - PADDING,
     };
-    let cell_end =
-        if app.column == Column::Task { block_end(&app.rows, app.row) } else { app.row + 1 };
-    let cell = tops[cell_start(app.row)]..tops[cell_end] - PADDING;
 
     app.scroll = scroll_for(app, &tops, cell.clone(), usize::from(body.height));
     let mut canvas = Canvas { buf: frame.buffer_mut(), area: body, scroll: app.scroll };
     let Some(timeline) = app.current() else { return };
     let details = &timeline.details;
 
-    for (index, row) in app.rows.iter().enumerate() {
+    // Only what is on screen, from the start of its first week.
+    let shown_from = tops[1..].partition_point(|bottom| *bottom <= app.scroll);
+    let shown_to = tops.partition_point(|top| *top < app.scroll + usize::from(body.height));
+    let from = app.rows.get(shown_from).map_or(0, |row| row.block_start);
+    for (index, row) in app.rows.iter().enumerate().take(shown_to).skip(from) {
         let lines = tops[index]..tops[index + 1] - PADDING;
         let is_today = row.date == app.today;
         let is_deadline = row.date == details.deadline;
@@ -335,25 +351,24 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 canvas.text(ww.x, middle, &label, width, style);
             }
         }
-        let task = app.task(index);
-        let mut style = if is_past { fg(*MUTED) } else { fg(*TEXT) };
-        if task.is_some_and(|task| task.status == Status::Done) {
-            style = fg(*MUTED).add_modifier(Modifier::CROSSED_OUT);
-        }
-        let text = wrap(app.cell_text(index, Column::Task), task_column.text_width());
-        for (offset, line) in text.iter().enumerate() {
-            canvas.text(
-                task_column.x + 1,
-                lines.start + offset,
-                line,
-                task_column.text_width(),
-                style,
-            );
-        }
-        if let Some(task) = task {
-            let (label, style) = status_line(task);
-            let line = lines.start + text.len();
-            canvas.text(task_column.x + 1, line, &label, task_column.text_width(), style);
+        let width = task_column.text_width();
+        for (task, task_lines) in app.tasks(index).iter().zip(app.task_lines(index)) {
+            let mut line = lines.start + task_lines.start;
+            let style = if task.status == Status::Done {
+                fg(*MUTED).add_modifier(Modifier::CROSSED_OUT)
+            } else if is_past {
+                fg(*MUTED)
+            } else {
+                fg(*TEXT)
+            };
+            for text in wrap(&task.text, width) {
+                canvas.text(task_column.x + 1, line, &text, width, style);
+                line += 1;
+            }
+            if !task.is_blank() {
+                let (label, style) = status_line(task);
+                canvas.text(task_column.x + 1, line, &label, width, style);
+            }
         }
     }
 
@@ -365,7 +380,7 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // The selected cell
+    // The selected cell, or the one task when the week has several
     let span = match app.column {
         Column::Task => task_column,
         Column::LearnLog => log,
@@ -472,10 +487,10 @@ fn draw_date(
         marks.push((DEADLINE_MARK, *DEADLINE, *DEADLINE_TINT));
     }
     if details.vacation.contains(&date) {
-        marks.push((DAY_MARK, *VACATION, *VACATION_TINT));
+        marks.push((VACATION_MARK, *VACATION, *VACATION_TINT));
     }
     if details.on_call.contains(&date) {
-        marks.push((DAY_MARK, *ON_CALL, *ON_CALL_TINT));
+        marks.push((ON_CALL_MARK, *ON_CALL, *ON_CALL_TINT));
     }
 
     // The first mark colors the date; the others show as marks only.
@@ -489,7 +504,7 @@ fn draw_date(
         // One column stays free before the border.
         let x = column.x + column.width - 2 - index as u16;
         if let Some(middle) = middle {
-            canvas.text(x, middle, mark, 1, fg(*color));
+            canvas.text(x, middle, mark, 1, mark_style(mark, *color));
         }
     }
     if date == details.deadline {
@@ -510,17 +525,21 @@ fn draw_date(
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints: &[(&str, &str)] = match &app.mode {
-        Mode::Edit(_) => {
-            &[("Esc", "leave cell"), ("Tab", "next cell"), ("Ctrl+N", "next day or week")]
-        }
+        Mode::Edit(_) if app.column == Column::Task => &[
+            ("Esc", "done"),
+            ("Enter", "next task"),
+            ("Tab", "next cell"),
+            ("Ctrl+N", "next week"),
+        ],
+        Mode::Edit(_) => &[("Esc", "leave cell"), ("Tab", "next cell"), ("Ctrl+N", "next day")],
         Mode::Navigate if app.current().is_none() => {
             &[("n", "new"), ("i", "import"), ("q", "quit")]
         }
         _ => &[
-            ("Enter", "edit cell"),
+            ("Enter", "edit"),
             ("s", "status"),
+            ("a", "add task"),
             ("t", "today"),
-            ("n", "new"),
             ("?", "all keys"),
             ("q", "quit"),
         ],
@@ -709,14 +728,15 @@ fn draw_help(frame: &mut Frame) {
         ("", ""),
         ("", "Writing"),
         ("Enter", "Edit the cell"),
-        ("w", "Edit the current task"),
+        ("a", "Add a task"),
+        ("w", "This week's tasks"),
         ("l", "Today's log"),
-        ("s", "Change task status"),
+        ("s", "Change a task's status"),
     ];
     const RIGHT: &[(&str, &str)] = &[
         ("", "While editing"),
         ("Esc", "Leave the cell"),
-        ("Enter", "New line"),
+        ("Enter", "Next task or line"),
         ("Tab", "Next cell"),
         ("Ctrl+N", "Next day or week"),
         ("", ""),
@@ -728,7 +748,7 @@ fn draw_help(frame: &mut Frame) {
         ("m", "Show or hide menu"),
         ("q", "Quit"),
     ];
-    let area = dialog(frame, "Keys", 68, 17);
+    let area = dialog(frame, "Keys", 68, 18);
     let buf = frame.buffer_mut();
     for (x, entries) in [(area.x, LEFT), (area.x + 34, RIGHT)] {
         for (index, (key, action)) in entries.iter().enumerate() {
@@ -741,7 +761,7 @@ fn draw_help(frame: &mut Frame) {
             }
         }
     }
-    let hint = Rect { y: area.y + 14, height: 1, ..area };
+    let hint = Rect { y: area.y + 15, height: 1, ..area };
     frame.render_widget(Paragraph::new(key_hints(&[("Esc", "close")])), hint);
 }
 

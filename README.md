@@ -1,6 +1,6 @@
 # timeline-tui
 
-Plan and track weekly tasks in the terminal. The companion to the Timeline web app.
+Plan and track weekly tasks in the terminal.
 
 ## Install
 
@@ -20,6 +20,10 @@ Then start it with `timeline-tui`. On Windows, use Windows Terminal. Run the sam
 
 Press `?` in the app for all keys. The window must be at least 70 by 22; 110 columns or more also shows the menu.
 
+## Tasks
+
+A week can have several tasks, each with its own status. Press `a` to add one, or `Enter` while writing one to start the next. The up and down arrows select a task, and `s` changes its status. To remove a task, clear its text.
+
 ## Your data
 
 Every change is saved right away, one JSON file per timeline:
@@ -30,7 +34,7 @@ Every change is saved right away, one JSON file per timeline:
 
 Set `TIMELINE_TUI_DIR` to use another folder.
 
-Press `i` to import and `o` to export CSV. The format is the web app's, so timelines can move both ways.
+Press `i` to import and `o` to export CSV.
 
 ## Build from source
 

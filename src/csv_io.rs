@@ -1,4 +1,4 @@
-//! Reads and writes the same CSV format as the Timeline web app.
+//! Reads and writes timelines as CSV, one row per day.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,14 +31,13 @@ pub fn export(timeline: &Timeline) -> Result<Vec<u8>, String> {
     writer.write_record(HEADER).map_err(|e| e.to_string())?;
 
     for (index, row) in build_rows(details).iter().enumerate() {
-        // A week's task is on its first row, like the merged cell.
-        let task = timeline
-            .tasks
-            .get(&row.block)
-            .filter(|task| row.block_start == index && !task.is_blank());
+        // A week's tasks start on its first row, like the merged cell. Any others follow
+        // on rows of their own, with the same date and nothing but the task.
+        let tasks = timeline.tasks.get(&row.block).filter(|_| row.block_start == index);
+        let mut tasks = tasks.into_iter().flatten().filter(|task| !task.is_blank());
         let notes = timeline.notes.get(&row.date).cloned().unwrap_or_default();
-        writer
-            .write_record([
+        let mut write = |task: Option<&Task>, day: [String; 6]| {
+            let cells = [
                 format!("WW{}", row.date.iso_week().week()),
                 row.date.to_string(),
                 task.map(|t| t.text.clone()).unwrap_or_default(),
@@ -46,14 +45,21 @@ pub fn export(timeline: &Timeline) -> Result<Vec<u8>, String> {
                 task.and_then(|t| t.done_at)
                     .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
                     .unwrap_or_default(),
-                notes.learn_log,
-                notes.distraction,
-                flag(details.vacation.contains(&row.date)),
-                flag(row.date == details.deadline),
-                flag(details.on_call.contains(&row.date)),
-                flag(row.date == details.end),
-            ])
-            .map_err(|e| e.to_string())?;
+            ];
+            writer.write_record(cells.into_iter().chain(day)).map_err(|e| e.to_string())
+        };
+        let day = [
+            notes.learn_log,
+            notes.distraction,
+            flag(details.vacation.contains(&row.date)),
+            flag(row.date == details.deadline),
+            flag(details.on_call.contains(&row.date)),
+            flag(row.date == details.end),
+        ];
+        write(tasks.next(), day)?;
+        for task in tasks {
+            write(Some(task), Default::default())?;
+        }
     }
     writer.into_inner().map_err(|e| e.to_string())
 }
@@ -79,7 +85,7 @@ pub fn import(text: &str, name: &str, now: DateTime<Utc>) -> Result<Timeline, St
     }
 
     let mut dates = BTreeSet::new();
-    let mut tasks: BTreeMap<NaiveDate, Task> = BTreeMap::new();
+    let mut tasks: BTreeMap<NaiveDate, Vec<Task>> = BTreeMap::new();
     let mut notes = BTreeMap::new();
     let mut vacation = BTreeSet::new();
     let mut on_call = BTreeSet::new();
@@ -112,11 +118,7 @@ pub fn import(text: &str, name: &str, now: DateTime<Utc>) -> Result<Timeline, St
                 .ok()
                 .filter(|_| status == Status::Done)
                 .map(|at| at.to_utc());
-            tasks
-                .entry(block_key(date))
-                // Text typed on several days of a week in a spreadsheet becomes one task.
-                .and_modify(|task| task.text = format!("{}\n{text}", task.text))
-                .or_insert(Task { text, status, done_at });
+            tasks.entry(block_key(date)).or_default().push(Task { text, status, done_at });
         }
         let day_notes = Notes {
             learn_log: clean_text(get("learn log")),
@@ -168,7 +170,10 @@ mod tests {
         let done_at = Some("2026-04-02T09:30:00.123Z".parse().unwrap());
         timeline.tasks.insert(
             day("2026-03-30"),
-            Task { text: "Plan, \"draft\"\nReview".into(), status: Status::Done, done_at },
+            vec![
+                Task { text: "Plan, \"draft\"\nReview".into(), status: Status::Done, done_at },
+                Task { text: "Ship".into(), status: Status::Blocked, done_at: None },
+            ],
         );
         timeline.notes.insert(
             day("2026-04-02"),

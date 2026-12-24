@@ -1,15 +1,15 @@
 //! Application state and what each key does.
 
-use std::{fs, path::PathBuf};
+use std::{fs, ops::Range, path::PathBuf};
 
 use chrono::{NaiveDate, Utc};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
     csv_io,
-    editor::{Editor, wrap},
+    editor::{Editor, line_count},
     form::{Form, Outcome},
-    model::{Details, Notes, Row, Task, Timeline, block_key, build_rows},
+    model::{Details, Notes, Row, Status, Task, Timeline, block_key, build_rows},
     store::Store,
 };
 
@@ -71,6 +71,8 @@ pub struct App {
     /// Days of the selected timeline.
     pub rows: Vec<Row>,
     pub row: usize,
+    /// Which of the week's tasks is selected.
+    pub task: usize,
     pub column: Column,
     pub mode: Mode,
     /// `None` until toggled: the menu then shows only where there is room.
@@ -97,6 +99,7 @@ impl App {
             selected: 0,
             rows: Vec::new(),
             row: 0,
+            task: 0,
             column: Column::Task,
             mode: Mode::Navigate,
             menu_open: None,
@@ -120,6 +123,7 @@ impl App {
         self.selected = index.min(self.timelines.len().saturating_sub(1));
         self.rows = self.current().map(|t| build_rows(&t.details)).unwrap_or_default();
         self.row = self.row_of(self.today).unwrap_or(0);
+        self.task = 0;
         self.scroll = 0;
         self.center = true;
     }
@@ -138,25 +142,50 @@ impl App {
 
     // Cells
 
+    /// The text of a cell, which for tasks is that of the selected one.
     pub fn cell_text(&self, row: usize, column: Column) -> &str {
         let (Some(timeline), Some(row)) = (self.current(), self.rows.get(row)) else { return "" };
         let notes = timeline.notes.get(&row.date);
         match column {
-            Column::Task => timeline.tasks.get(&row.block).map_or("", |task| &task.text),
+            Column::Task => {
+                let tasks = timeline.tasks.get(&row.block);
+                tasks.and_then(|tasks| tasks.get(self.task)).map_or("", |task| &task.text)
+            }
             Column::LearnLog => notes.map_or("", |notes| &notes.learn_log),
             Column::Distraction => notes.map_or("", |notes| &notes.distraction),
         }
     }
 
-    pub fn task(&self, row: usize) -> Option<&Task> {
-        self.current()?.tasks.get(&self.rows.get(row)?.block).filter(|task| !task.is_blank())
+    /// The tasks of a day's week. One may be blank while it is being written.
+    pub fn tasks(&self, row: usize) -> &[Task] {
+        let tasks = || self.current()?.tasks.get(&self.rows.get(row)?.block);
+        tasks().map_or(&[], Vec::as_slice)
+    }
+
+    /// The lines each of a week's tasks takes, counted from the top of the cell: its
+    /// text, then its status once there is any text. A blank line separates them.
+    pub fn task_lines(&self, row: usize) -> Vec<Range<usize>> {
+        let mut start = 0;
+        let lines = self.tasks(row).iter().map(|task| {
+            let height = line_count(&task.text, self.widths.task) + usize::from(!task.is_blank());
+            let lines = start..start + height;
+            start = lines.end + 1;
+            lines
+        });
+        lines.collect()
     }
 
     fn set_cell_text(&mut self, text: String) {
         let Some(Row { date, block, .. }) = self.rows.get(self.row).cloned() else { return };
         let Some(timeline) = self.timelines.get_mut(self.selected) else { return };
         match self.column {
-            Column::Task => timeline.tasks.entry(block).or_default().text = text,
+            Column::Task => {
+                let tasks = timeline.tasks.entry(block).or_default();
+                match tasks.get_mut(self.task) {
+                    Some(task) => task.text = text,
+                    None => tasks.push(Task { text, ..Task::default() }),
+                }
+            }
             Column::LearnLog => notes_for(timeline, date).learn_log = text,
             Column::Distraction => notes_for(timeline, date).distraction = text,
         }
@@ -164,9 +193,9 @@ impl App {
     }
 
     /// Height of every row: tall enough for its notes, with the last day of a
-    /// block stretched when the task needs more lines.
+    /// block stretched when the tasks need more lines.
     pub fn row_heights(&self) -> Vec<usize> {
-        let lines = |row, column| wrap(self.cell_text(row, column), self.widths.of(column)).len();
+        let lines = |row, column| line_count(self.cell_text(row, column), self.widths.of(column));
         let mut heights: Vec<usize> = (0..self.rows.len())
             .map(|row| lines(row, Column::LearnLog).max(lines(row, Column::Distraction)) + PADDING)
             .collect();
@@ -175,9 +204,7 @@ impl App {
             if self.rows.get(last + 1).is_some_and(|next| next.block_start == start) {
                 continue;
             }
-            // One extra line for the status.
-            let needed =
-                lines(last, Column::Task) + usize::from(self.task(last).is_some()) + PADDING;
+            let needed = self.task_lines(last).last().map_or(1, |lines| lines.end) + PADDING;
             let height: usize = heights[start..=last].iter().sum();
             heights[last] += needed.saturating_sub(height);
         }
@@ -275,8 +302,8 @@ impl App {
             }
             KeyCode::Tab => self.move_cell(true),
             KeyCode::BackTab => self.move_cell(false),
-            KeyCode::Home => self.row = 0,
-            KeyCode::End => self.row = self.rows.len() - 1,
+            KeyCode::Home => self.go_to(0),
+            KeyCode::End => self.go_to(self.rows.len() - 1),
             KeyCode::Char('j') | KeyCode::PageDown => self.move_week(true),
             KeyCode::Char('k') | KeyCode::PageUp => self.move_week(false),
             KeyCode::Enter => self.start_editing(false),
@@ -290,6 +317,10 @@ impl App {
             KeyCode::Char('l') => self.edit_today(Column::LearnLog),
             KeyCode::Char('w') => self.edit_today(Column::Task),
             KeyCode::Char('s') => self.cycle_status(),
+            KeyCode::Char('a') => {
+                self.column = Column::Task;
+                self.add_task(self.tasks(self.row).len());
+            }
             KeyCode::Char('[') if self.selected > 0 => self.open(self.selected - 1),
             KeyCode::Char(']') if self.selected + 1 < self.timelines.len() => {
                 self.open(self.selected + 1);
@@ -308,18 +339,31 @@ impl App {
         let width = self.widths.of(self.column);
         let Mode::Edit(editor) = &mut self.mode else { return };
         match key.code {
-            KeyCode::Esc => self.mode = Mode::Navigate,
-            KeyCode::Tab => {
-                self.move_cell(true);
+            KeyCode::Esc => {
+                self.mode = Mode::Navigate;
+                self.drop_blank_tasks(self.row);
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                let before = self.row;
+                self.move_cell(key.code == KeyCode::Tab);
+                self.drop_blank_tasks(before);
                 self.start_editing(false);
             }
-            KeyCode::BackTab => {
-                self.move_cell(false);
-                self.start_editing(false);
+            // Like a list: on to a new task, or out when this one was left empty.
+            KeyCode::Enter if self.column == Column::Task => {
+                let is_blank = self.cell_text(self.row, Column::Task).trim().is_empty();
+                if is_blank {
+                    self.mode = Mode::Navigate;
+                    self.drop_blank_tasks(self.row);
+                } else {
+                    self.add_task(self.task + 1);
+                }
             }
             KeyCode::Up | KeyCode::Down => {
                 let down = key.code == KeyCode::Down;
+                let before = self.row;
                 if !editor.move_line(down, width) && self.move_vertical(down) {
+                    self.drop_blank_tasks(before);
                     self.start_editing(down);
                 }
             }
@@ -331,6 +375,7 @@ impl App {
                 } else {
                     self.move_vertical(true);
                 }
+                self.drop_blank_tasks(before);
                 if self.row == before {
                     self.mode = Mode::Navigate;
                 } else {
@@ -352,6 +397,35 @@ impl App {
         }
     }
 
+    /// Starts writing a new task at a place in the week's list.
+    fn add_task(&mut self, index: usize) {
+        let block = self.rows[self.row].block;
+        let tasks = self.timelines[self.selected].tasks.entry(block).or_default();
+        self.task = index.min(tasks.len());
+        tasks.insert(self.task, Task::default());
+        self.start_editing(false);
+    }
+
+    /// Removes the tasks left empty in a row's week, keeping the same one selected.
+    fn drop_blank_tasks(&mut self, row: usize) {
+        let block = self.rows[row].block;
+        let Some(tasks) = self.timelines[self.selected].tasks.get_mut(&block) else { return };
+        let count = tasks.len();
+        let blank_before = tasks.iter().take(self.task).filter(|task| task.is_blank()).count();
+        tasks.retain(|task| !task.is_blank());
+        let left = tasks.len();
+        if left == count {
+            return;
+        }
+        if self.rows[self.row].block == block {
+            self.task = (self.task - blank_before).min(left.saturating_sub(1));
+        }
+        if left == 0 {
+            self.timelines[self.selected].tasks.remove(&block);
+        }
+        self.save();
+    }
+
     fn start_editing(&mut self, at_start: bool) {
         let text = self.cell_text(self.row, self.column);
         let editor = if at_start { Editor::at_start(text) } else { Editor::new(text) };
@@ -360,8 +434,26 @@ impl App {
 
     // Moving
 
-    /// Moves one day, or one block in the task column. Returns false at the edge.
+    /// Selects a day, and the first task when that is in another week.
+    fn go_to(&mut self, row: usize) {
+        if self.rows[row].block_start != self.rows[self.row].block_start {
+            self.task = 0;
+        }
+        self.row = row;
+    }
+
+    /// Moves one day, or one task in the task column. Returns false at the edge.
     fn move_vertical(&mut self, down: bool) -> bool {
+        if self.column == Column::Task {
+            if down && self.task + 1 < self.tasks(self.row).len() {
+                self.task += 1;
+                return true;
+            }
+            if !down && self.task > 0 {
+                self.task -= 1;
+                return true;
+            }
+        }
         let target = match (self.column, down) {
             (Column::Task, true) => self.next_block(self.row),
             (Column::Task, false) => self.rows[self.row]
@@ -372,7 +464,10 @@ impl App {
             (_, false) => self.row.checked_sub(1),
         };
         if let Some(target) = target {
-            self.row = target;
+            self.go_to(target);
+            if self.column == Column::Task && !down {
+                self.task = self.tasks(target).len().saturating_sub(1);
+            }
         }
         target.is_some()
     }
@@ -393,7 +488,8 @@ impl App {
             (0..start).rev().find(is_week)
         };
         if let Some(target) = target {
-            self.row = target;
+            self.go_to(target);
+            self.task = 0;
         }
     }
 
@@ -419,14 +515,15 @@ impl App {
                 },
             }
         };
-        (self.row, self.column) = (row, column);
+        self.go_to(row);
+        self.column = column;
     }
 
     fn jump(&mut self, date: NaiveDate, label: &str) -> bool {
         let row = self.row_of(date);
         match row {
             Some(row) => {
-                self.row = row;
+                self.go_to(row);
                 self.center = true;
             }
             None => self.message = Some(format!("{label} is outside this timeline.")),
@@ -437,6 +534,10 @@ impl App {
     fn edit_today(&mut self, column: Column) {
         if self.jump(self.today, "Today") {
             self.column = column;
+            if column == Column::Task {
+                let is_open = |task: &Task| task.status != Status::Done;
+                self.task = self.tasks(self.row).iter().position(is_open).unwrap_or(0);
+            }
             self.start_editing(false);
         }
     }
@@ -445,12 +546,13 @@ impl App {
 
     fn cycle_status(&mut self) {
         let block = self.rows[self.row].block;
-        match self.timelines[self.selected].tasks.get_mut(&block) {
-            Some(task) if !task.is_blank() => {
+        let tasks = self.timelines[self.selected].tasks.get_mut(&block);
+        match tasks.and_then(|tasks| tasks.get_mut(self.task)) {
+            Some(task) => {
                 task.set_status(task.status.next(), Utc::now());
                 self.save();
             }
-            _ => self.message = Some("This task is empty.".into()),
+            None => self.message = Some("There is no task here. Press a to add one.".into()),
         }
     }
 
