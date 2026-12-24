@@ -86,6 +86,7 @@ palette! {
     DEADLINE_TINT = 0x402826, 0xb0493f;
     DEADLINE_ROW = 0x2b211f, 0xf8edeb;
     DONE = 0x9fc67c, 0x247a43;
+    PLANNED = 0xdba866, 0x4a5f8a;
     BLOCKED = 0xc09fbd, 0x566075;
     ERROR = 0xdf857c, 0xb0493f;
 }

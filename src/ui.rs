@@ -8,8 +8,12 @@ use ratatui::{
     buffer::{Buffer, CellDiffOption},
     layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
+    symbols::Marker,
     text::{Line, Span},
-    widgets::{Block, BorderType, Clear, Paragraph},
+    widgets::{
+        Block, BorderType, Clear, Paragraph,
+        canvas::{Canvas as Plot, Line as PlotLine},
+    },
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -17,7 +21,7 @@ use crate::{
     app::{App, Column, Mode, PADDING, Prompt, PromptKind, TextWidths},
     editor::{Editor, wrap},
     form::{Field, Form},
-    model::{Details, Row, Status, Task, format_day},
+    model::{Details, Row, Status, Task, format_day, week_start},
     theme::*,
 };
 
@@ -93,6 +97,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Prompt(prompt) => draw_prompt(frame, prompt),
         Mode::ConfirmDelete => draw_confirm(frame, app),
         Mode::Help => draw_help(frame),
+        Mode::Graph => draw_graph(frame, app),
         Mode::Navigate | Mode::Edit(_) => {}
     }
     keep_emoji_whole(frame.buffer_mut());
@@ -831,12 +836,13 @@ fn draw_help(frame: &mut Frame) {
         ("[  ]", "Previous, next"),
         ("n  y  e", "New, clone, edit"),
         ("x", "Delete"),
+        ("g", "Graph of the work"),
         ("i  o", "Import, export CSV"),
         ("m", "Show or hide menu"),
         ("c", "Light or dark colors"),
         ("q", "Quit"),
     ];
-    let area = dialog(frame, "Keys", 68, 18);
+    let area = dialog(frame, "Keys", 68, 19);
     let buf = frame.buffer_mut();
     for (x, entries) in [(area.x, LEFT), (area.x + 34, RIGHT)] {
         for (index, (key, action)) in entries.iter().enumerate() {
@@ -849,8 +855,156 @@ fn draw_help(frame: &mut Frame) {
             }
         }
     }
-    let hint = Rect { y: area.y + 15, height: 1, ..area };
+    let hint = Rect { y: area.y + 16, height: 1, ..area };
     frame.render_widget(Paragraph::new(key_hints(&[("Esc", "close")])), hint);
+}
+
+/// Lines of the hours planned and completed so far, week by week.
+fn draw_graph(frame: &mut Frame, app: &App) {
+    let Some(timeline) = app.current() else { return };
+    let weeks = timeline.progress(app.today);
+    let planned: Vec<usize> = weeks.iter().map(|week| week.planned).collect();
+    let completed: Vec<usize> = weeks.iter().map_while(|week| week.completed).collect();
+    let total = planned.last().copied().unwrap_or(0);
+    let done = completed.last().copied().unwrap_or(0);
+
+    let window = frame.area();
+    let (width, height) = ((window.width - 4).min(120), (window.height - 2).min(28));
+    let area = dialog(frame, "Planned and completed work", width, height);
+    let hint = Rect { y: area.bottom() - 1, height: 1, ..area };
+    frame.render_widget(Paragraph::new(key_hints(&[("Esc", "close")])), hint);
+    let note = Line::from(Span::styled("Running total, 1 hour per task", fg(*MUTED)));
+    frame.render_widget(note.alignment(Alignment::Right), hint);
+    if total == 0 {
+        let text = "No tasks yet. Press a in the table to add one.";
+        let middle = Rect { y: area.y + area.height / 2, height: 1, ..area };
+        frame.render_widget(Paragraph::new(text).alignment(Alignment::Center), middle);
+        return;
+    }
+    // Their marks differ too, for those who can't tell the colors apart.
+    let lines = [("●", *PLANNED, &planned), ("◆", *DONE, &completed)];
+    let legend = Line::from(vec![
+        Span::styled(lines[0].0, fg(lines[0].1)),
+        Span::raw(format!(" Planned {}     ", plural(total as i64, "hour"))),
+        Span::styled(lines[1].0, fg(lines[1].1)),
+        Span::raw(format!(" Completed {}", plural(done as i64, "hour"))),
+    ]);
+    frame.render_widget(legend, Rect { height: 1, ..area });
+
+    // The scale's numbers are on the left, the weeks below. The rows above and below the
+    // plot have room for the values of the highest and lowest points.
+    let left = 6;
+    let plot = Rect {
+        x: area.x + left,
+        y: area.y + 3,
+        width: area.width - left - 2,
+        height: area.height - 7,
+    };
+    let step = tick_step(total);
+    let top = total.next_multiple_of(step);
+    let row = |hours: usize| {
+        let from_bottom = (hours * usize::from(plot.height - 1) + top / 2) / top;
+        plot.bottom() - 1 - from_bottom as u16
+    };
+    let buf = frame.buffer_mut();
+    buf.set_string(area.x, plot.y - 1, "Hours", fg(*MUTED));
+    for tick in (0..=top).step_by(step) {
+        let y = row(tick);
+        buf.set_string(area.x, y, format!("{tick:>4}"), fg(*MUTED));
+        buf.set_string(plot.x, y, "─".repeat(plot.width.into()), fg(*LINE));
+    }
+
+    let spacing = f64::from(plot.width - 1) / (weeks.len().max(2) - 1) as f64;
+    let column = |index: usize| {
+        let offset = if weeks.len() == 1 { spacing / 2.0 } else { index as f64 * spacing };
+        plot.x + offset.round() as u16
+    };
+    buf.set_string(area.x, plot.bottom() + 1, "WW", fg(*MUTED));
+    let this_week = weeks.iter().position(|week| week.week == week_start(app.today));
+    if let Some(index) = this_week {
+        for y in plot.y..plot.bottom() {
+            buf.set_string(column(index), y, "┊", fg(*ACCENT));
+        }
+    }
+    // As many week numbers as fit with a space between them.
+    let every = (4.0 / spacing).ceil().max(1.0) as usize;
+    for (index, week) in weeks.iter().enumerate() {
+        // This week's number always shows, in place of any too close to it.
+        let is_now = this_week == Some(index);
+        let near_now = this_week.is_some_and(|now| now.abs_diff(index) < every);
+        if is_now || (index % every == 0 && !near_now) {
+            let style = if is_now { fg(*ACCENT).bold() } else { fg(*MUTED) };
+            let number = week.week.iso_week().week();
+            let x = column(index) - u16::from(number > 9);
+            buf.set_string(x, plot.bottom() + 1, number.to_string(), style);
+        }
+    }
+
+    // Long timelines have no room for more than the lines.
+    let has_points = spacing >= 2.0 || weeks.len() == 1;
+    // One unit is one cell. A line meets the middle of each point's cell, or without
+    // points runs exactly, which is smoother.
+    let point = |(index, hours): (usize, &usize)| {
+        let (x, y) = if has_points {
+            (f64::from(column(index) - plot.x), f64::from(plot.bottom() - 1 - row(*hours)))
+        } else {
+            let height = f64::from(plot.height - 1);
+            (index as f64 * spacing, *hours as f64 * height / top as f64)
+        };
+        (x + 0.5, y + 0.5)
+    };
+    for (mark, color, hours) in lines {
+        let points: Vec<_> = hours.iter().enumerate().map(point).collect();
+        let line = Plot::default()
+            .background_color(*PANEL)
+            .marker(Marker::Braille)
+            .x_bounds([0.0, plot.width.into()])
+            .y_bounds([0.0, plot.height.into()])
+            .paint(|context| {
+                for pair in points.windows(2) {
+                    let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+                    context.draw(&PlotLine { x1, y1, x2, y2, color });
+                }
+            });
+        frame.render_widget(line, plot);
+        if has_points {
+            for (index, hours) in hours.iter().enumerate() {
+                frame.buffer_mut().set_string(column(index), row(*hours), mark, fg(color));
+            }
+        }
+    }
+
+    if spacing < 4.0 && weeks.len() > 1 {
+        return;
+    }
+    // The higher value is above its point and the lower one below. Equal ones show once.
+    let buf = frame.buffer_mut();
+    let mut label = |index: usize, hours: usize, is_above: bool, color: Color| {
+        let text = hours.to_string();
+        let y = if is_above { row(hours) - 1 } else { row(hours) + 1 };
+        buf.set_string(column(index) - text.len() as u16 / 2, y, text, fg(color).bold());
+    };
+    for (index, planned) in planned.iter().enumerate() {
+        let completed = completed.get(index).filter(|completed| *completed != planned);
+        let is_ahead = completed.is_some_and(|completed| completed > planned);
+        label(index, *planned, !is_ahead, *PLANNED);
+        if let Some(completed) = completed {
+            label(index, *completed, is_ahead, *DONE);
+        }
+    }
+}
+
+/// A round distance between the lines of a scale up to `most`, for at most five of them above zero.
+fn tick_step(most: usize) -> usize {
+    let mut unit = 1;
+    loop {
+        for step in [unit, 2 * unit, 5 * unit] {
+            if most.div_ceil(step) <= 5 {
+                return step;
+            }
+        }
+        unit *= 10;
+    }
 }
 
 fn truncate(text: &str, width: usize) -> String {

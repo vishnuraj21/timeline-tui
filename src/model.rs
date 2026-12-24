@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Datelike, Days, NaiveDate, Utc, Weekday};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +132,16 @@ impl Details {
     }
 }
 
+/// Hours of work up to the end of a week. Every task counts as one hour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Progress {
+    /// The week's Monday.
+    pub week: NaiveDate,
+    pub planned: usize,
+    /// Counted in the week a task was done. Unset for weeks still ahead.
+    pub completed: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub id: String,
@@ -154,6 +164,51 @@ impl Timeline {
             tasks: BTreeMap::new(),
             notes: BTreeMap::new(),
         }
+    }
+
+    /// The work planned and completed week by week, both as running totals.
+    pub fn progress(&self, today: NaiveDate) -> Vec<Progress> {
+        let rows = build_rows(&self.details);
+        let mut weeks: Vec<Progress> = Vec::new();
+        for row in &rows {
+            let week = week_start(row.date);
+            if weeks.last().is_none_or(|last| last.week != week) {
+                weeks.push(Progress { week, planned: 0, completed: None });
+            }
+        }
+        // The timeline's week that a day falls in, or the nearest one.
+        let index_of = |date: NaiveDate| {
+            weeks.partition_point(|week| week.week <= week_start(date)).saturating_sub(1)
+        };
+        let now = index_of(today);
+
+        let (mut planned, mut completed) = (vec![0; weeks.len()], vec![0; weeks.len()]);
+        for (index, row) in rows.iter().enumerate() {
+            if index != row.block_start {
+                continue;
+            }
+            for task in self.tasks.get(&row.block).into_iter().flatten() {
+                if task.is_blank() {
+                    continue;
+                }
+                planned[index_of(row.date)] += 1;
+                if task.status == Status::Done {
+                    // Imported tasks may not say when they were done.
+                    let done = task.done_at.map(|at| at.with_timezone(&Local).date_naive());
+                    completed[index_of(done.unwrap_or(row.date)).min(now)] += 1;
+                }
+            }
+        }
+
+        let has_begun = today >= self.details.start || completed.iter().any(|count| *count > 0);
+        let (mut planned_total, mut completed_total) = (0, 0);
+        for (index, week) in weeks.iter_mut().enumerate() {
+            planned_total += planned[index];
+            completed_total += completed[index];
+            week.planned = planned_total;
+            week.completed = (has_begun && index <= now).then_some(completed_total);
+        }
+        weeks
     }
 }
 
@@ -201,13 +256,13 @@ pub fn is_weekend(date: NaiveDate) -> bool {
     matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
+pub fn week_start(date: NaiveDate) -> NaiveDate {
+    date - Days::new(date.weekday().num_days_from_monday().into())
+}
+
 /// Days sharing their tasks: the week's Monday for Mon–Fri, the day itself for Sat/Sun.
 pub fn block_key(date: NaiveDate) -> NaiveDate {
-    if is_weekend(date) {
-        date
-    } else {
-        date - Days::new(date.weekday().num_days_from_monday().into())
-    }
+    if is_weekend(date) { date } else { week_start(date) }
 }
 
 pub fn build_rows(details: &Details) -> Vec<Row> {

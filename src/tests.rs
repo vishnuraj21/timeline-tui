@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{App, Column, Mode},
-    model::{Details, Status, tests::day},
+    model::{Details, Status, Task, tests::day},
     store::Store,
     theme::DONE,
     ui,
@@ -320,6 +320,60 @@ fn marks_have_room_beside_the_date() {
         assert_eq!(marks.split_whitespace().count(), count, "{cell:?}");
         assert!(marks.split_whitespace().all(|mark| mark.width() <= 2), "{cell:?}");
         assert!(marks.starts_with(' ') && marks.ends_with("  "), "{cell:?}");
+    }
+}
+
+#[test]
+fn graphs_the_planned_work() {
+    let mut h = Harness::with_timeline("graph");
+    h.keys("g");
+    assert!(h.screen().contains("No tasks yet"));
+    h.press(KeyCode::Esc);
+
+    // Three tasks this week and one on its Saturday, one of them done.
+    let task = |text: &str| Task { text: text.into(), ..Task::default() };
+    let tasks = &mut h.app.timelines[0].tasks;
+    tasks.insert(day("2026-12-21"), vec![task("a"), task("b"), task("c")]);
+    tasks.insert(day("2026-12-26"), vec![task("d")]);
+    tasks.insert(day("2027-01-04"), vec![task("e"), task(" ")]);
+    // The one of a later week was done last week, before the others.
+    let done_at = |date: &str| Some(format!("{date}T12:00:00Z").parse().unwrap());
+    tasks.get_mut(&day("2027-01-04")).unwrap()[0] =
+        Task { status: Status::Done, done_at: done_at("2026-12-16"), ..task("e") };
+    tasks.get_mut(&day("2026-12-26")).unwrap()[0] =
+        Task { status: Status::Done, done_at: done_at("2026-12-22"), ..task("d") };
+    let progress = |h: &Harness, today: &str| -> (Vec<_>, Vec<_>) {
+        let weeks = h.app.timelines[0].progress(day(today));
+        weeks.iter().map(|week| (week.planned, week.completed)).unzip()
+    };
+    let planned = vec![0, 4, 4, 5, 5];
+    // The completed line ends this week.
+    let completed = vec![Some(1), Some(2), None, None, None];
+    assert_eq!(progress(&h, "2026-12-22"), (planned.clone(), completed));
+    let completed = vec![Some(1), Some(2), Some(2), Some(2), Some(2)];
+    assert_eq!(progress(&h, "2027-03-01"), (planned.clone(), completed));
+
+    // Nothing is completed before the start, and tasks done then count from the first week.
+    let completed = vec![Some(2), None, None, None, None];
+    assert_eq!(progress(&h, "2026-12-01"), (planned, completed));
+
+    h.keys("g");
+    let screen = h.screen();
+    for text in ["Planned 5 hours", "Completed 2 hours", "●", "◆", "51", "52", "53"] {
+        assert!(screen.contains(text), "missing {text} in\n{screen}");
+    }
+    h.keys("g");
+    assert!(matches!(h.app.mode, Mode::Navigate));
+
+    // The longest timeline, in every size from the smallest window up.
+    h.app.timelines[0].details.deadline = day("2029-12-10");
+    h.app.mode = Mode::Graph;
+    for (width, height) in [(70, 22), (90, 24), (130, 30), (250, 80)] {
+        h.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        for tasks in [1, 9, 130] {
+            h.app.timelines[0].tasks.insert(day("2026-12-14"), vec![task("x"); tasks]);
+            h.draw();
+        }
     }
 }
 

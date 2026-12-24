@@ -61,6 +61,7 @@ pub enum Mode {
     Prompt(Prompt),
     ConfirmDelete,
     Help,
+    Graph,
 }
 
 pub struct App {
@@ -241,6 +242,11 @@ impl App {
                     self.delete();
                 }
             }
+            Mode::Graph => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('g' | 'q')) {
+                    self.mode = Mode::Navigate;
+                }
+            }
             Mode::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q')) {
                     self.mode = Mode::Navigate;
@@ -342,6 +348,7 @@ impl App {
                 let details = &self.timelines[self.selected].details;
                 self.mode = Mode::Form(Box::new(Form::copy(details, self.today)));
             }
+            KeyCode::Char('g') => self.mode = Mode::Graph,
             KeyCode::Char('x') => self.mode = Mode::ConfirmDelete,
             KeyCode::Char('o') => self.prompt_export(),
             _ => {}
