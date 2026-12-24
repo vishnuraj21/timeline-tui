@@ -18,7 +18,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, Column, Mode, PADDING, Prompt, PromptKind, TextWidths},
+    app::{App, Column, HAS_DISTRACTION, Mode, PADDING, Prompt, PromptKind, TextWidths},
     editor::{Editor, wrap},
     form::{Field, Form},
     model::{Details, Row, Status, Task, format_day, week_start},
@@ -284,11 +284,17 @@ fn status_line(task: &Task, weeks_late: i64, width: usize) -> Line<'static> {
 fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     // Columns, separated by one-cell lines.
     let (ww_width, date_width) = (4, app.current().map_or(0, |t| date_width(&t.details)));
-    let rest = area.width - ww_width - date_width - 4;
-    let (task_width, log_width) = (rest * 38 / 100, rest * 35 / 100);
+    let (task_width, log_width, distraction_width) = if HAS_DISTRACTION {
+        let rest = area.width - ww_width - date_width - 4;
+        let (task, log) = (rest * 38 / 100, rest * 35 / 100);
+        (task, log, rest - task - log)
+    } else {
+        let rest = area.width - ww_width - date_width - 3;
+        (rest / 2, rest - rest / 2, 0)
+    };
     let mut x = area.x;
     let [ww, date_column, task_column, log, distraction] =
-        [ww_width, date_width, task_width, log_width, rest - task_width - log_width].map(|width| {
+        [ww_width, date_width, task_width, log_width, distraction_width].map(|width| {
             let column = Span1D { x, width };
             x += width + 1;
             column
@@ -309,6 +315,9 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         (log, "Log"),
         (distraction, "Ad-hoc"),
     ] {
+        if column.width == 0 {
+            continue;
+        }
         let width = usize::from(column.width);
         buf.set_stringn(column.x, area.y, format!("{title:^width$}"), width, Modifier::BOLD);
     }
@@ -373,6 +382,9 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_date(&mut canvas, app, row.date, date_column, lines.clone(), text_style);
 
         for (column, span) in [(Column::LearnLog, log), (Column::Distraction, distraction)] {
+            if span.width == 0 {
+                continue;
+            }
             let text = app.cell_text(index, column);
             if text.is_empty() && details.is_buffer(row.date) {
                 for line in lines.clone() {
@@ -435,6 +447,9 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Column lines, over the backgrounds
     for column in [ww, date_column, task_column, log] {
+        if column.x + column.width >= area.right() {
+            continue;
+        }
         for y in area.y..body.y + (tops[tops.len() - 1] - app.scroll).min(body.height.into()) as u16
         {
             canvas.buf.set_string(column.x + column.width, y, "│", fg(*LINE));

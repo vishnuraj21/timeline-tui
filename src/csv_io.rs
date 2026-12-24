@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 
+use crate::app::HAS_DISTRACTION;
 use crate::model::{Details, Notes, Status, Task, Timeline, block_key, build_rows, clean_text};
 use chrono::Datelike;
 
@@ -28,7 +29,15 @@ pub fn export(timeline: &Timeline) -> Result<Vec<u8>, String> {
     let mut writer = csv::WriterBuilder::new()
         .terminator(csv::Terminator::CRLF)
         .from_writer("\u{feff}".as_bytes().to_vec());
-    writer.write_record(HEADER).map_err(|e| e.to_string())?;
+    // Without that column in the table, only a timeline with older notes there has it.
+    let has_distraction =
+        HAS_DISTRACTION || timeline.notes.values().any(|notes| !notes.distraction.is_empty());
+    let skipped = HEADER.iter().position(|title| !has_distraction && *title == "distraction");
+    let mut write_record = |cells: Vec<String>| {
+        let cells = cells.iter().enumerate().filter(|(index, _)| Some(*index) != skipped);
+        writer.write_record(cells.map(|(_, cell)| cell)).map_err(|e| e.to_string())
+    };
+    write_record(HEADER.map(String::from).to_vec())?;
 
     for (index, row) in build_rows(details).iter().enumerate() {
         // A week's tasks start on its first row, like the merged cell. Any others follow
@@ -46,7 +55,7 @@ pub fn export(timeline: &Timeline) -> Result<Vec<u8>, String> {
                     .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
                     .unwrap_or_default(),
             ];
-            writer.write_record(cells.into_iter().chain(day)).map_err(|e| e.to_string())
+            write_record(cells.into_iter().chain(day).collect())
         };
         let day = [
             notes.learn_log,
@@ -78,7 +87,7 @@ pub fn import(text: &str, name: &str, now: DateTime<Utc>) -> Result<Timeline, St
             title => title.to_string(),
         })
         .collect();
-    for required in ["date", "task", "learn log", "distraction", "deadline"] {
+    for required in ["date", "task", "learn log", "deadline"] {
         if !columns.iter().any(|column| column == required) {
             return Err(format!("This isn't a timeline CSV: it has no \"{required}\" column."));
         }
@@ -179,8 +188,14 @@ mod tests {
             day("2026-04-02"),
             Notes { learn_log: "two\nlines, é".into(), distraction: String::new() },
         );
-        let csv = String::from_utf8(export(&timeline).unwrap()).unwrap();
+        let export = |timeline: &Timeline| String::from_utf8(export(timeline).unwrap()).unwrap();
+        let csv = export(&timeline);
+        assert_eq!(csv.contains("distraction"), HAS_DISTRACTION);
         assert_eq!(import(&csv, "Test", now).unwrap(), timeline);
+
+        // Notes in that column are exported even when the table doesn't show it.
+        timeline.notes.get_mut(&day("2026-04-02")).unwrap().distraction = "call".into();
+        assert_eq!(import(&export(&timeline), "Test", now).unwrap(), timeline);
     }
 
     #[test]

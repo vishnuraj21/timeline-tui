@@ -20,6 +20,12 @@ pub enum Column {
     Distraction,
 }
 
+/// Whether the table has the last column. Without it, notes saved there are kept but not
+/// shown.
+pub const HAS_DISTRACTION: bool = false;
+
+const LAST_COLUMN: Column = if HAS_DISTRACTION { Column::Distraction } else { Column::LearnLog };
+
 /// Height of the padding between days, shared by the one above and the one below.
 pub const PADDING: usize = 1;
 
@@ -201,7 +207,7 @@ impl App {
     pub fn row_heights(&self) -> Vec<usize> {
         let lines = |row, column| line_count(self.cell_text(row, column), self.widths.of(column));
         let mut heights: Vec<usize> = (0..self.rows.len())
-            .map(|row| lines(row, Column::LearnLog).max(lines(row, Column::Distraction)) + PADDING)
+            .map(|row| lines(row, Column::LearnLog).max(lines(row, LAST_COLUMN)) + PADDING)
             .collect();
         for last in 0..self.rows.len() {
             let start = self.rows[last].block_start;
@@ -312,7 +318,7 @@ impl App {
             KeyCode::Right => {
                 self.column = match self.column {
                     Column::Task => Column::LearnLog,
-                    _ => Column::Distraction,
+                    _ => LAST_COLUMN,
                 };
             }
             KeyCode::Tab => self.move_cell(true),
@@ -519,18 +525,18 @@ impl App {
         let (row, column) = if forward {
             match self.column {
                 Column::Task => (self.rows[self.row].block_start, Column::LearnLog),
-                Column::LearnLog => (self.row, Column::Distraction),
-                Column::Distraction if self.row + 1 == self.rows.len() => return,
-                Column::Distraction if owns_task(self.row + 1) => (self.row + 1, Column::Task),
-                Column::Distraction => (self.row + 1, Column::LearnLog),
+                column if column != LAST_COLUMN => (self.row, LAST_COLUMN),
+                _ if self.row + 1 == self.rows.len() => return,
+                _ if owns_task(self.row + 1) => (self.row + 1, Column::Task),
+                _ => (self.row + 1, Column::LearnLog),
             }
         } else {
             match self.column {
                 Column::Distraction => (self.row, Column::LearnLog),
                 Column::LearnLog if owns_task(self.row) => (self.row, Column::Task),
-                Column::LearnLog => (self.row - 1, Column::Distraction),
+                Column::LearnLog => (self.row - 1, LAST_COLUMN),
                 Column::Task => match self.rows[self.row].block_start.checked_sub(1) {
-                    Some(previous) => (previous, Column::Distraction),
+                    Some(previous) => (previous, LAST_COLUMN),
                     None => return,
                 },
             }

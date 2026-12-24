@@ -12,7 +12,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, Column, Mode},
+    app::{App, Column, HAS_DISTRACTION, Mode},
     model::{Details, Status, Task, tests::day},
     store::Store,
     theme::DONE,
@@ -142,7 +142,8 @@ fn moves_around() {
     h.keys("t");
     h.press(KeyCode::Home);
     let mut visited = Vec::new();
-    for _ in 0..12 {
+    // From the first week's tasks to the ones of its Saturday.
+    for _ in 0..if HAS_DISTRACTION { 12 } else { 7 } {
         visited.push((h.app.row, h.app.column));
         h.press(KeyCode::Tab);
     }
@@ -151,6 +152,9 @@ fn moves_around() {
         h.press(KeyCode::BackTab);
         assert_eq!((h.app.row, h.app.column), *cell);
     }
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    assert_eq!(h.app.column == Column::Distraction, HAS_DISTRACTION);
 }
 
 #[test]
@@ -415,7 +419,7 @@ fn column_lines_have_no_gaps() {
         // From the headings to the line above the footer.
         let lines: Vec<Vec<char>> = screen.lines().map(|line| line.chars().collect()).collect();
         let columns: Vec<usize> = (0..130).filter(|x| lines[1][*x] == '│').collect();
-        assert_eq!(columns.len(), 4);
+        assert_eq!(columns.len(), 3 + usize::from(HAS_DISTRACTION));
         for (y, line) in lines.iter().enumerate().take(29).skip(1) {
             for x in &columns {
                 assert_eq!(line[*x], '│', "gap at {x}, {y} after {keys:?} in\n{screen}");
