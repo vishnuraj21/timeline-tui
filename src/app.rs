@@ -338,6 +338,10 @@ impl App {
                 let details = &self.timelines[self.selected].details;
                 self.mode = Mode::Form(Box::new(Form::edit(details, self.today)));
             }
+            KeyCode::Char('y') => {
+                let details = &self.timelines[self.selected].details;
+                self.mode = Mode::Form(Box::new(Form::copy(details, self.today)));
+            }
             KeyCode::Char('x') => self.mode = Mode::ConfirmDelete,
             KeyCode::Char('o') => self.prompt_export(),
             _ => {}

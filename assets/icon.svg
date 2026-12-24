@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- A few days of a timeline: past, today, on call, and the deadline's flag. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#38322d" stroke="#6b6056" stroke-width="12"/>
+  <g fill="#776c61">
+    <rect x="236" y="262" width="150" height="76" rx="38"/>
+    <rect x="426" y="262" width="362" height="76" rx="38"/>
+  </g>
+  <rect x="236" y="404" width="150" height="76" rx="38" fill="#8dbbaa"/>
+  <rect x="426" y="404" width="362" height="76" rx="38" fill="#8dbbaa"/>
+  <rect x="236" y="546" width="150" height="76" rx="38" fill="#dba866"/>
+  <rect x="426" y="546" width="240" height="76" rx="38" fill="#d9d0c1"/>
+  <rect x="236" y="688" width="150" height="76" rx="38" fill="#df857c"/>
+  <path d="M444 672v140M444 684h150l-34 44 34 44H444z" fill="#df857c" stroke="#df857c" stroke-width="28" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

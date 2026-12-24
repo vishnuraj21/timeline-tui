@@ -17,7 +17,7 @@ use crate::{
     app::{App, Column, Mode, PADDING, Prompt, PromptKind, TextWidths},
     editor::{Editor, wrap},
     form::{Field, Form},
-    model::{Row, Status, Task, format_day},
+    model::{Details, Row, Status, Task, format_day},
     theme::*,
 };
 
@@ -27,15 +27,15 @@ struct Marks {
     vacation: &'static str,
     on_call: &'static str,
     deadline: &'static str,
-    /// Columns each takes, with the free one after it.
-    width: u16,
 }
 
-/// Icons from Nerd Fonts, for terminals that have those built in. They draw an icon
-/// larger when the column after it is free.
-const ICONS: Marks =
-    Marks { vacation: "\u{f185}", on_call: "\u{f12a}", deadline: "\u{f024}", width: 2 };
-const PLAIN: Marks = Marks { vacation: "☀", on_call: "!", deadline: "⚑", width: 1 };
+/// Columns each mark takes. The second stays free, since terminals draw some of them
+/// wider than one.
+const MARK_WIDTH: u16 = 2;
+
+/// Icons from Nerd Fonts, for terminals that have those built in.
+const ICONS: Marks = Marks { vacation: "\u{f185}", on_call: "\u{f12a}", deadline: "\u{f024}" };
+const PLAIN: Marks = Marks { vacation: "☀", on_call: "!", deadline: "⚑" };
 
 static MARKS: LazyLock<Marks> = LazyLock::new(|| {
     let variable = |name| std::env::var(name).unwrap_or_default();
@@ -256,7 +256,7 @@ fn status_line(task: &Task) -> (String, Style) {
 
 fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     // Columns, separated by one-cell lines.
-    let (ww_width, date_width) = (4, 17 + 4 * MARKS.width);
+    let (ww_width, date_width) = (4, app.current().map_or(0, |t| date_width(&t.details)));
     let rest = area.width - ww_width - date_width - 4;
     let (task_width, log_width) = (rest * 38 / 100, rest * 35 / 100);
     let mut x = area.x;
@@ -508,6 +508,22 @@ fn scroll_for(app: &mut App, tops: &[usize], cell: std::ops::Range<usize>, heigh
     app.scroll.min(top).max(bottom.saturating_sub(height)).min(limit)
 }
 
+/// Wide enough for a centered date beside the marks of the day that has the most.
+fn date_width(details: &Details) -> u16 {
+    let marks = |day: &NaiveDate| {
+        [details.vacation.contains(day), details.on_call.contains(day), *day == details.deadline]
+            .into_iter()
+            .filter(|marked| *marked)
+            .count()
+    };
+    let days = details.vacation.iter().chain(&details.on_call);
+    match days.map(marks).max() {
+        Some(3) => 29,
+        Some(2) => 25,
+        _ => 21,
+    }
+}
+
 fn draw_date(
     canvas: &mut Canvas,
     app: &App,
@@ -539,11 +555,9 @@ fn draw_date(
         style = if is_past && !is_solid { text_style } else { fg(*color) };
         canvas.fill(column.x, column.width, lines.clone(), Style::new().bg(*tint));
     }
-    // All three together only fit without free columns between them.
-    let step = if marks.len() > 2 { 1 } else { MARKS.width };
     for (index, (mark, color, _)) in marks.iter().rev().enumerate() {
         // One column stays free before the border.
-        let x = column.x + column.width - 1 - MARKS.width - index as u16 * step;
+        let x = column.x + column.width - 1 - (index as u16 + 1) * MARK_WIDTH;
         if let Some(middle) = middle {
             canvas.text(
                 x,
@@ -647,8 +661,7 @@ fn draw_input(frame: &mut Frame, editor: &Editor, area: Rect, focused: bool, pla
 }
 
 fn draw_form(frame: &mut Frame, form: &Form) {
-    let title = if form.editing { "Edit timeline" } else { "Create timeline" };
-    let area = dialog(frame, title, 66, 20);
+    let area = dialog(frame, form.title, 66, 20);
     let line = |offset: u16| Rect { y: area.y + offset, height: 1, ..area };
     let label = |focused: bool| if focused { fg(*ACCENT).bold() } else { Style::new().bold() };
 
@@ -789,7 +802,7 @@ fn draw_help(frame: &mut Frame) {
         ("", ""),
         ("", "Timelines"),
         ("[  ]", "Previous, next"),
-        ("n  e", "New, edit"),
+        ("n  y  e", "New, clone, edit"),
         ("x", "Delete"),
         ("i  o", "Import, export CSV"),
         ("m", "Show or hide menu"),

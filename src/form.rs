@@ -27,6 +27,7 @@ pub enum Outcome {
 }
 
 pub struct Form {
+    pub title: &'static str,
     /// Whether this edits an existing timeline.
     pub editing: bool,
     pub focus: Field,
@@ -51,6 +52,7 @@ pub fn parse_date(text: &str) -> Option<NaiveDate> {
 impl Form {
     pub fn create(today: NaiveDate) -> Self {
         Self {
+            title: "Create timeline",
             editing: false,
             focus: Field::Name,
             name: Editor::default(),
@@ -69,6 +71,7 @@ impl Form {
     pub fn edit(details: &Details, today: NaiveDate) -> Self {
         let cursor = today.clamp(details.start, details.last_day());
         Self {
+            title: "Edit timeline",
             editing: true,
             name: Editor::new(&details.name),
             start: Editor::new(&details.start.to_string()),
@@ -77,6 +80,19 @@ impl Form {
             vacation: details.vacation.clone(),
             on_call: details.on_call.clone(),
             ..Self::create(cursor)
+        }
+    }
+
+    /// A new timeline with the dates and marked days of another. Only its deadline is
+    /// left to fill in, so that comes first.
+    pub fn copy(details: &Details, today: NaiveDate) -> Self {
+        Self {
+            title: "Clone timeline",
+            editing: false,
+            focus: Field::Deadline,
+            name: Editor::new(&format!("{} copy", details.name)),
+            deadline: Editor::default(),
+            ..Self::edit(details, today)
         }
     }
 

@@ -31,6 +31,14 @@
     }
     Write-Host "Installed $(Join-Path $binDir 'timeline-tui.exe')"
 
+    # The Start menu entry shows the icon that the program carries.
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
+        (Join-Path ([Environment]::GetFolderPath('Programs')) 'Timeline.lnk'))
+    $shortcut.TargetPath = Join-Path $binDir 'timeline-tui.exe'
+    $shortcut.WorkingDirectory = $env:USERPROFILE
+    $shortcut.Save()
+    Write-Host 'Added Timeline to the Start menu'
+
     # Read unexpanded, so entries like %USERPROFILE%\bin stay as they are.
     $key = 'HKCU:\Environment'
     $path = (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')

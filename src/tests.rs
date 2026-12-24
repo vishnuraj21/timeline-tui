@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{
     app::{App, Column, Mode},
-    model::{Status, tests::day},
+    model::{Details, Status, tests::day},
     store::Store,
     theme::DONE,
     ui,
@@ -250,8 +250,62 @@ fn exports_imports_and_deletes() {
     h.keys("xyxy");
     assert!(h.screen().contains("No timelines yet"));
     // Nothing here should fail without a timeline.
-    h.keys("tdjklwsa[]exo");
+    h.keys("tdjklwsa[]exoy");
     h.press(KeyCode::Down);
+}
+
+#[test]
+fn clones_the_dates_but_not_the_content() {
+    let mut h = Harness::with_timeline("clone");
+    h.keys("wTask");
+    h.press(KeyCode::Esc);
+    h.keys("lNote");
+    h.press(KeyCode::Esc);
+    let details = &mut h.app.timelines[0].details;
+    details.vacation.insert(day("2026-12-24"));
+    details.on_call.insert(day("2026-12-28"));
+
+    h.keys("y");
+    assert!(h.screen().contains("Clone timeline"));
+    // The deadline has to be entered.
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.timelines.len(), 1);
+    h.keys("2027-01-20");
+    h.press(KeyCode::Enter);
+
+    let [original, clone] = &h.app.timelines[..] else { panic!() };
+    let expected = Details {
+        name: "Launch copy".into(),
+        deadline: day("2027-01-20"),
+        ..original.details.clone()
+    };
+    assert_eq!(clone.details, expected);
+    assert!(clone.tasks.is_empty() && clone.notes.is_empty());
+    assert!(!original.tasks.is_empty() && !original.notes.is_empty());
+    assert_ne!(clone.id, original.id);
+    assert_eq!(h.app.selected, 1);
+}
+
+#[test]
+fn marks_have_room_beside_the_date() {
+    let mut h = Harness::with_timeline("marks");
+    let deadline = day("2027-01-13");
+    for (vacation, on_call) in [(false, false), (true, false), (true, true)] {
+        let details = &mut h.app.timelines[0].details;
+        details.vacation.extend(vacation.then_some(deadline));
+        details.on_call.extend(on_call.then_some(deadline));
+        h.keys("d");
+        let screen = h.screen();
+        let mut cells = screen.lines().flat_map(|line| line.split('│'));
+        let is_day = |cell: &&str| cell.contains("Wed, 13th Jan") && !cell.contains("Due");
+        let cell = cells.find(is_day).unwrap();
+        // Every mark has a space on both sides.
+        let marks = cell.split_once("Jan").unwrap().1;
+        let count = 1 + usize::from(vacation) + usize::from(on_call);
+        assert_eq!(marks.split_whitespace().count(), count, "{cell:?}");
+        assert!(marks.split_whitespace().all(|mark| mark.chars().count() == 1), "{cell:?}");
+        assert!(marks.starts_with(' ') && marks.ends_with("  "), "{cell:?}");
+    }
 }
 
 #[test]
@@ -300,7 +354,7 @@ fn draws_at_any_size() {
             h.keys(key);
         }
         h.press(KeyCode::Esc);
-        for key in ["n", "e", "i", "o", "x"] {
+        for key in ["n", "e", "y", "i", "o", "x"] {
             h.keys(key);
             h.press(KeyCode::Esc);
         }
