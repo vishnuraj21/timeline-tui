@@ -102,13 +102,15 @@ impl Details {
         ((self.deadline - self.end).num_days() - 1).max(0)
     }
 
-    /// Weekdays after `today` up to and including the deadline, minus vacation.
+    /// Weekdays between `today` and the deadline, counting neither, minus vacation and
+    /// on-call days.
     pub fn working_days_left(&self, today: NaiveDate) -> usize {
         today
             .iter_days()
             .skip(1)
-            .take_while(|day| *day <= self.deadline)
-            .filter(|day| !is_weekend(*day) && !self.vacation.contains(day))
+            .take_while(|day| *day < self.deadline)
+            .filter(|day| !is_weekend(*day))
+            .filter(|day| !self.vacation.contains(day) && !self.on_call.contains(day))
             .count()
     }
 
@@ -285,7 +287,7 @@ pub mod tests {
 
     #[test]
     fn counts_days() {
-        assert_eq!(details().working_days_left(day("2026-04-01")), 8);
+        assert_eq!(details().working_days_left(day("2026-04-01")), 6);
         assert_eq!(details().working_days_left(day("2026-04-14")), 0);
         assert_eq!(details().buffer_days(), 3);
     }

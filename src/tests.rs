@@ -5,9 +5,11 @@ use std::{fs, path::PathBuf};
 use ratatui::{
     Terminal,
     backend::TestBackend,
+    buffer::Cell,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    style::Modifier,
+    style::{Color, Modifier},
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{App, Column, Mode},
@@ -67,7 +69,20 @@ impl Harness {
         let buffer = self.terminal.backend().buffer();
         let width = usize::from(buffer.area.width);
         let lines = buffer.content.chunks(width);
-        lines.map(|line| line.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+        let text = |line: &[Cell]| {
+            let mut text = String::new();
+            let mut x = 0;
+            while x < line.len() {
+                let symbol = line[x].symbol();
+                text += symbol;
+                // A wide character covers its second column, whatever was there before.
+                let columns = symbol.width().max(1);
+                text += &" ".repeat(columns - 1);
+                x += columns;
+            }
+            text + "\n"
+        };
+        lines.map(text).collect()
     }
 
     fn date(&self) -> String {
@@ -85,7 +100,7 @@ impl Drop for Harness {
 fn creates_edits_and_reloads() {
     let mut h = Harness::with_timeline("edit");
     let screen = h.screen();
-    for text in ["Launch", "16 days", "4 buffer days", "Tue, 22nd Dec"] {
+    for text in ["Launch", "15 days", "4 buffer days", "Tue, 22nd Dec"] {
         assert!(screen.contains(text), "missing {text} in\n{screen}");
     }
 
@@ -303,8 +318,24 @@ fn marks_have_room_beside_the_date() {
         let marks = cell.split_once("Jan").unwrap().1;
         let count = 1 + usize::from(vacation) + usize::from(on_call);
         assert_eq!(marks.split_whitespace().count(), count, "{cell:?}");
-        assert!(marks.split_whitespace().all(|mark| mark.chars().count() == 1), "{cell:?}");
+        assert!(marks.split_whitespace().all(|mark| mark.width() <= 2), "{cell:?}");
         assert!(marks.starts_with(' ') && marks.ends_with("  "), "{cell:?}");
+    }
+}
+
+#[test]
+fn wide_characters_keep_the_background() {
+    let mut h = Harness::with_timeline("wide");
+    let details = &mut h.app.timelines[0].details;
+    details.vacation.extend([day("2026-12-24"), day("2027-01-13")]);
+    h.keys("w日本 ☀\u{fe0f} trip");
+    for code in [KeyCode::Null, KeyCode::Esc, KeyCode::End] {
+        h.press(code);
+        let buffer = h.terminal.backend().buffer();
+        for (index, cell) in buffer.content.iter().enumerate() {
+            let at = buffer.pos_of(index);
+            assert!(cell.bg != Color::Reset && cell.fg != Color::Reset, "{at:?} {cell:?}");
+        }
     }
 }
 

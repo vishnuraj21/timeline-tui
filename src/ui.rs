@@ -1,11 +1,11 @@
 //! Drawing.
 
-use std::sync::LazyLock;
+use std::{num::NonZeroU16, sync::LazyLock};
 
 use chrono::{Datelike, Local, NaiveDate};
 use ratatui::{
     Frame,
-    buffer::Buffer,
+    buffer::{Buffer, CellDiffOption},
     layout::{Alignment, Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -29,41 +29,27 @@ struct Marks {
     deadline: &'static str,
 }
 
-/// Columns each mark takes. The second stays free, since terminals draw some of them
-/// wider than one.
-const MARK_WIDTH: u16 = 2;
-
-/// Icons from Nerd Fonts, for terminals that have those built in.
-const ICONS: Marks = Marks { vacation: "\u{f185}", on_call: "\u{f12a}", deadline: "\u{f024}" };
-const PLAIN: Marks = Marks { vacation: "☀", on_call: "!", deadline: "⚑" };
+/// Columns a mark takes. The last stays free, since terminals draw some of them wider
+/// than they should be.
+fn mark_width(mark: &str) -> u16 {
+    mark.width() as u16 + 1
+}
 
 static MARKS: LazyLock<Marks> = LazyLock::new(|| {
-    let variable = |name| std::env::var(name).unwrap_or_default();
-    if has_icons(&variable("TIMELINE_TUI_ICONS"), &variable("TERM_PROGRAM")) {
-        ICONS
-    } else {
-        PLAIN
+    // The marker after this sun asks for the emoji, two columns wide. Not every terminal
+    // knows it, and the others may pick the emoji anyway.
+    let has_marker = std::env::var("TERM_PROGRAM")
+        .is_ok_and(|terminal| matches!(terminal.as_str(), "ghostty" | "WezTerm"));
+    Marks {
+        vacation: if has_marker { "☀\u{fe0f}" } else { "☀" }, on_call: "❗", deadline: "🏁"
     }
 });
 
-/// The font can't be asked, so other terminals need the setting.
-fn has_icons(setting: &str, terminal: &str) -> bool {
-    match setting.trim().to_lowercase().as_str() {
-        "nerd" => true,
-        "plain" => false,
-        _ => matches!(terminal, "ghostty" | "WezTerm"),
-    }
-}
 const MIN_WIDTH: u16 = 70;
 const MIN_HEIGHT: u16 = 22;
 
 fn fg(color: Color) -> Style {
     Style::new().fg(color)
-}
-
-/// The exclamation mark is thin, so it is bold to match the others.
-fn mark_style(mark: &str, color: Color) -> Style {
-    if mark == MARKS.on_call { fg(color).bold() } else { fg(color) }
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -109,6 +95,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Help => draw_help(frame),
         Mode::Navigate | Mode::Edit(_) => {}
     }
+    keep_emoji_whole(frame.buffer_mut());
 }
 
 fn draw_menu(frame: &mut Frame, app: &App, area: Rect) {
@@ -139,6 +126,27 @@ fn draw_menu(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+/// Ratatui may blank the second column of emoji like the sun after drawing them, which
+/// erases them in some terminals. This makes it treat both columns as one.
+fn keep_emoji_whole(buf: &mut Buffer) {
+    const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
+    for index in 0..buf.content.len() {
+        let symbol = buf.content[index].symbol();
+        if symbol.len() < 3 || symbol.width() != 2 {
+            continue;
+        }
+        let is_sequence = symbol.contains('\u{fe0f}');
+        // A dialog may cover the second half.
+        let is_whole = buf.content.get(index + 1).is_some_and(|next| next.symbol() == " ");
+        let cell = &mut buf.content[index];
+        if !is_whole {
+            cell.set_symbol(" ");
+        } else if is_sequence {
+            cell.diff_option = CellDiffOption::ForcedWidth(TWO);
+        }
+    }
+}
+
 fn plural(count: i64, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -158,14 +166,11 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let entry = |mark: &'static str, color: Color, label: String| {
-        [
-            Span::styled(mark, mark_style(mark, color)),
-            Span::styled(format!(" {label}   "), fg(*MUTED)),
-        ]
+        [Span::styled(mark, fg(color)), Span::styled(format!(" {label}   "), fg(*MUTED))]
     };
     let mut legend = vec![
         entry("▌", *ACCENT, "Today".into()),
-        entry(MARKS.vacation, *VACATION, "Vacation".into()),
+        entry(MARKS.vacation, *SUN, "Vacation".into()),
         entry(MARKS.on_call, *ON_CALL, "On call".into()),
         entry(MARKS.deadline, *DEADLINE, "Deadline".into()),
     ];
@@ -235,7 +240,16 @@ impl Canvas<'_> {
 
     fn text(&mut self, x: u16, line: usize, text: &str, width: usize, style: Style) {
         if let Some(y) = self.y(line) {
-            self.buf.set_stringn(x, y, text, width, style);
+            let background = self.buf[(x, y)].style();
+            let (end, _) = self.buf.set_stringn(x, y, text, width, style);
+            // Wide characters clear the style of their second column, which the padding
+            // above and below copies.
+            for x in x..end {
+                let cell = &mut self.buf[(x, y)];
+                if cell.bg == Color::Reset {
+                    cell.set_style(background.patch(style));
+                }
+            }
         }
     }
 }
@@ -510,18 +524,21 @@ fn scroll_for(app: &mut App, tops: &[usize], cell: std::ops::Range<usize>, heigh
 
 /// Wide enough for a centered date beside the marks of the day that has the most.
 fn date_width(details: &Details) -> u16 {
-    let marks = |day: &NaiveDate| {
-        [details.vacation.contains(day), details.on_call.contains(day), *day == details.deadline]
-            .into_iter()
-            .filter(|marked| *marked)
-            .count()
+    let marks = |day: &NaiveDate| -> u16 {
+        [
+            (details.vacation.contains(day), MARKS.vacation),
+            (details.on_call.contains(day), MARKS.on_call),
+            (*day == details.deadline, MARKS.deadline),
+        ]
+        .into_iter()
+        .filter(|(marked, _)| *marked)
+        .map(|(_, mark)| mark_width(mark))
+        .sum()
     };
-    let days = details.vacation.iter().chain(&details.on_call);
-    match days.map(marks).max() {
-        Some(3) => 29,
-        Some(2) => 25,
-        _ => 21,
-    }
+    let days = details.vacation.iter().chain(&details.on_call).chain([&details.deadline]);
+    // The longest date, and on both sides the marks with a column before and after them.
+    // A day with all three moves its date aside instead.
+    13 + 2 * (days.map(marks).max().unwrap_or(0).min(6) + 2)
 }
 
 fn draw_date(
@@ -535,6 +552,8 @@ fn draw_date(
     let Some(timeline) = app.current() else { return };
     let details = &timeline.details;
     let middle = canvas.middle(&lines);
+    // The light theme fills the deadline with solid red, where only white is readable.
+    let is_solid = app.light && date == details.deadline;
     let mut marks = Vec::new();
     if date == details.deadline {
         marks.push((MARKS.deadline, *DEADLINE_TEXT, *DEADLINE_TINT));
@@ -543,11 +562,11 @@ fn draw_date(
         marks.push((MARKS.vacation, *VACATION, *VACATION_TINT));
     }
     if details.on_call.contains(&date) {
-        marks.push((MARKS.on_call, *ON_CALL, *ON_CALL_TINT));
+        // The red mark would not show on red.
+        let mark = if is_solid { "❕" } else { MARKS.on_call };
+        marks.push((mark, *ON_CALL, *ON_CALL_TINT));
     }
 
-    // The light theme fills the deadline with solid red, where only white is readable.
-    let is_solid = app.light && date == details.deadline;
     // The first mark colors the date; the others show as marks only.
     let mut style = text_style;
     if let Some((_, color, tint)) = marks.first() {
@@ -555,16 +574,23 @@ fn draw_date(
         style = if is_past && !is_solid { text_style } else { fg(*color) };
         canvas.fill(column.x, column.width, lines.clone(), Style::new().bg(*tint));
     }
-    for (index, (mark, color, _)) in marks.iter().rev().enumerate() {
-        // One column stays free before the border.
-        let x = column.x + column.width - 1 - (index as u16 + 1) * MARK_WIDTH;
+    // One column stays free before the border.
+    let mut x = column.x + column.width - 1;
+    for (mark, color, _) in marks.iter().rev() {
+        x -= mark_width(mark);
         if let Some(middle) = middle {
             canvas.text(
                 x,
                 middle,
                 mark,
-                1,
-                mark_style(mark, if is_solid { *DEADLINE_TEXT } else { *color }),
+                mark.width(),
+                fg(if is_solid {
+                    *DEADLINE_TEXT
+                } else if *mark == MARKS.vacation {
+                    *SUN
+                } else {
+                    *color
+                }),
             );
         }
     }
@@ -579,7 +605,8 @@ fn draw_date(
     }
     if let Some(middle) = middle {
         let day = format_day(date);
-        let x = column.x + (column.width - day.len() as u16) / 2;
+        let centered = column.x + (column.width - day.len() as u16) / 2;
+        let x = centered.min(x - 1 - day.len() as u16);
         canvas.text(x, middle, &day, day.len(), style);
     }
 }
@@ -842,11 +869,25 @@ fn truncate(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::has_icons;
+    use super::*;
 
     #[test]
-    fn the_icon_setting_wins_over_the_terminal() {
-        assert!(has_icons("", "ghostty") && !has_icons("", ""));
-        assert!(has_icons("Nerd ", "") && !has_icons("plain", "ghostty"));
+    fn draws_emoji_in_one_piece() {
+        let area = Rect::new(0, 0, 4, 1);
+        let old = Buffer::with_lines(["abcd"]);
+        let mut new = Buffer::empty(area);
+        new.set_string(1, 0, "☀\u{fe0f}", Style::new());
+        keep_emoji_whole(&mut new);
+        let drawn: Vec<_> = old.diff(&new).iter().map(|(x, ..)| *x).collect();
+        assert_eq!(drawn, [0, 1, 3]);
+        // Both columns are redrawn once the emoji is gone.
+        let drawn: Vec<_> = new.diff(&old).iter().map(|(x, ..)| *x).collect();
+        assert_eq!(drawn, [0, 1, 2, 3]);
+
+        // Half covered by something else, it is left out.
+        new[(2, 0)].set_symbol("│");
+        new[(1, 0)].diff_option = CellDiffOption::None;
+        keep_emoji_whole(&mut new);
+        assert_eq!(new[(1, 0)].symbol(), " ");
     }
 }

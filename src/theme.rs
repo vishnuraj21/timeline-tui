@@ -77,6 +77,7 @@ palette! {
     CURSOR = 0x5c4f28, 0xf7edcb;
     EDITING = 0x121110, 0xf7edcb;
     VACATION = 0xadb97d, 0x3a6249;
+    SUN = 0xecc94b, 0xe0a100;
     VACATION_TINT = 0x2b2c20, 0xd0e1d5;
     ON_CALL = 0xdba866, 0x85501f;
     ON_CALL_TINT = 0x352a1d, 0xf1d6bc;
@@ -84,7 +85,7 @@ palette! {
     DEADLINE_TEXT = 0xdf857c, 0xffffff;
     DEADLINE_TINT = 0x402826, 0xb0493f;
     DEADLINE_ROW = 0x2b211f, 0xf8edeb;
-    DONE = 0x9fc67c, 0x2b6a40;
+    DONE = 0x9fc67c, 0x247a43;
     BLOCKED = 0xc09fbd, 0x566075;
     ERROR = 0xdf857c, 0xb0493f;
 }

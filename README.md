@@ -32,15 +32,6 @@ A week can have several tasks, each with its own status. Press `a` to add one, o
 
 Press `y` to clone a timeline. The new one gets the same start and end dates, vacation and on-call days, and you enter its deadline.
 
-## Icons
-
-Ghostty and WezTerm have the icons for vacation, on call and the deadline built in. In other terminals, simpler ones are used. To get the full icons there:
-
-1. Install a [Nerd Font](https://www.nerdfonts.com/font-downloads), such as JetBrainsMono Nerd Font, and select it in the terminal's settings.
-2. Set `TIMELINE_TUI_ICONS` to `nerd` and open a new terminal. In Windows, run `setx TIMELINE_TUI_ICONS nerd`. Elsewhere, add `export TIMELINE_TUI_ICONS=nerd` to your shell's startup file.
-
-Set it to `plain` for the simpler icons everywhere.
-
 ## Your data
 
 Every change is saved right away, one JSON file per timeline:
