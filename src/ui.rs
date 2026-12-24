@@ -259,18 +259,26 @@ impl Canvas<'_> {
     }
 }
 
-fn status_line(task: &Task) -> (String, Style) {
+/// The status in at most `width` columns, with the weeks the task is late.
+fn status_line(task: &Task, weeks_late: i64, width: usize) -> Line<'static> {
     let (icon, style) = match task.status {
         Status::ToDo => ("○", fg(*MUTED)),
         Status::InProgress => ("◐", fg(*ACCENT)),
         Status::Blocked => ("■", fg(*BLOCKED).bold()),
         Status::Done => ("✓", fg(*DONE).bold()),
     };
-    let mut text = format!("{icon} {}", task.status.label());
-    if let Some(at) = task.done_at {
-        text += &at.with_timezone(&Local).format(" %-d %b, %H:%M").to_string();
-    }
-    (text, style)
+    let late = if weeks_late > 0 { format!(" +{weeks_late}w") } else { String::new() };
+    let room = width.saturating_sub(late.width());
+    let label = format!("{icon} {}", task.status.label());
+    // The time goes first when there is no room for it, then the date.
+    let done = |format| task.done_at.map(|at| at.with_timezone(&Local).format(format).to_string());
+    let text = [done(" %-d %b, %H:%M"), done(" %-d %b")]
+        .into_iter()
+        .flatten()
+        .map(|date| format!("{label}{date}"))
+        .find(|text| text.width() <= room)
+        .unwrap_or_else(|| truncate(&label, room));
+    Line::from(vec![Span::styled(text, style), Span::styled(late, fg(*ERROR).bold())])
 }
 
 fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -416,8 +424,11 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 line += 1;
             }
             if !task.is_blank() {
-                let (label, style) = status_line(task);
-                canvas.text(task_column.x + 1, line, &label, width, style);
+                let mut x = task_column.x + 1;
+                for span in status_line(task, task.weeks_late(row.block, app.today), width) {
+                    canvas.text(x, line, &span.content, width, span.style);
+                    x += span.width() as u16;
+                }
             }
         }
     }

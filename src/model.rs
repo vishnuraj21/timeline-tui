@@ -66,6 +66,21 @@ impl Task {
             self.status = status;
         }
     }
+
+    pub fn done_on(&self) -> Option<NaiveDate> {
+        self.done_at.map(|at| at.with_timezone(&Local).date_naive())
+    }
+
+    /// Calendar weeks from the one it was planned for to the one it was done in, or to
+    /// this one while it is not done.
+    pub fn weeks_late(&self, planned: NaiveDate, today: NaiveDate) -> i64 {
+        // Imported tasks may not say when they were done.
+        let end = match self.status {
+            Status::Done => self.done_on().unwrap_or(planned),
+            _ => today,
+        };
+        (week_start(end) - week_start(planned)).num_weeks().max(0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -194,8 +209,7 @@ impl Timeline {
                 planned[index_of(row.date)] += 1;
                 if task.status == Status::Done {
                     // Imported tasks may not say when they were done.
-                    let done = task.done_at.map(|at| at.with_timezone(&Local).date_naive());
-                    completed[index_of(done.unwrap_or(row.date)).min(now)] += 1;
+                    completed[index_of(task.done_on().unwrap_or(row.date)).min(now)] += 1;
                 }
             }
         }
@@ -356,6 +370,30 @@ pub mod tests {
         assert_eq!(task.done_at, Some(first));
         task.set_status(Status::ToDo, later);
         assert_eq!(task.done_at, None);
+    }
+
+    #[test]
+    fn counts_the_weeks_a_task_is_late() {
+        let task = |status, done: Option<&str>| Task {
+            text: "a".into(),
+            status,
+            done_at: done.map(|date| format!("{date}T12:00:00Z").parse().unwrap()),
+        };
+        // Planned for the week of Monday 2026-04-06, or its Saturday.
+        for (status, done, today, expected) in [
+            (Status::ToDo, None, "2026-04-01", 0),
+            (Status::ToDo, None, "2026-04-12", 0),
+            (Status::Blocked, None, "2026-04-13", 1),
+            (Status::Done, Some("2026-04-10"), "2026-06-01", 0),
+            (Status::Done, Some("2026-03-30"), "2026-06-01", 0),
+            (Status::Done, Some("2026-04-20"), "2026-06-01", 2),
+            (Status::Done, None, "2026-06-01", 0),
+        ] {
+            for planned in ["2026-04-06", "2026-04-11"] {
+                let late = task(status, done).weeks_late(day(planned), day(today));
+                assert_eq!(late, expected, "{status:?} {done:?} {planned} {today}");
+            }
+        }
     }
 
     #[test]
