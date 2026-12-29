@@ -118,11 +118,11 @@ impl Details {
     }
 
     /// Weekdays between `today` and the deadline, counting neither, minus vacation and
-    /// on-call days.
+    /// on-call days. Before the timeline starts, they count from its first day.
     pub fn working_days_left(&self, today: NaiveDate) -> usize {
-        today
+        let first = self.start.max(today + Days::new(1));
+        first
             .iter_days()
-            .skip(1)
             .take_while(|day| *day < self.deadline)
             .filter(|day| !is_weekend(*day))
             .filter(|day| !self.vacation.contains(day) && !self.on_call.contains(day))
@@ -356,6 +356,9 @@ pub mod tests {
 
     #[test]
     fn counts_days() {
+        for before in ["2025-12-29", "2026-03-31"] {
+            assert_eq!(details().working_days_left(day(before)), 7);
+        }
         assert_eq!(details().working_days_left(day("2026-04-01")), 6);
         assert_eq!(details().working_days_left(day("2026-04-14")), 0);
         assert_eq!(details().buffer_days(), 3);
